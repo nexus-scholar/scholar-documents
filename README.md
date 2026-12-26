@@ -1,30 +1,36 @@
 # Scholar Documents
 
-Go project for scientific PDF inspection, structured extraction and evidence linked to source pages.
+Scholar Documents is a planned tool for researchers who need to inspect scientific PDFs and trace evidence back to its source. It is part of the Nexus Scholar project and is designed to keep researchers in control of how they interpret and verify their materials.
 
-**Status** — DOC-A1 authorized for development. No production release. Module path `github.com/nexus-scholar/scholar-documents`.
+**Project status:** The first PDF foundation milestone is in development. There is no production release or supported installer yet. The capabilities described below are goals, not features available for use today.
 
-[IDR-0001 — PDF foundation and delivery plan](docs/IDR-0001-pdf-foundation.md) records the selected direction for Windows. The Go core will use native PDFium by default. An optional add-on will bundle Python and PyMuPDF Layout for advanced layout analysis.
+## What it aims to help with
 
-## Start here
+Scientific documents can make it difficult to return from a search result or extracted passage to the exact place where it appears. Scholar Documents aims to help researchers work with local PDFs, find relevant passages and check them against the original pages.
 
-Follow the [engineering workflow](AGENTS.md) for model selection, testing, review and merge ownership.
+A first workflow would look like this:
 
-[DOC-A1 — First development milestone](docs/DOC-A1-pdf-foundation.md) sets the work order and stopping point. Open one local PDF, find a visible passage, then reopen the exact occurrence and highlight it.
+1. Open a local PDF and search for a passage.
+2. Select the intended occurrence and save its source location.
+3. Reopen the document later and inspect the highlighted passage on its original page.
 
-## Functional specifications
+The design preserves the distinction between extracted text and evidence a researcher has checked. Scanned pages, complex layouts, tables and mathematical notation can require additional processing or human interpretation. A search with incomplete text coverage cannot establish that a passage is absent.
 
-Start with the researcher's workflow in FRD-0001. The documents below describe planned behavior. IDR-0001 governs technology and deployment.
+## Direction
 
-| Record | Scope | Planning stage |
-|---|---|---|
-| [FRD-0001 — Product vision and feature inventory](docs/FRD-0001-product-vision.md) | Use cases, project ownership and roadmap | A through D |
-| [FRD-0002 — Local PDF workflow](docs/FRD-0002-local-pdf-workflow.md) | Import, validate, render, search and recover | A |
-| [FRD-0003 — Scientific document structure](docs/FRD-0003-scientific-structure.md) | Layout, sections, tables, figures, references and OCR | B |
-| [FRD-0004 — Evidence and researcher verification](docs/FRD-0004-evidence-verification.md) | Source locators, verification, AI proposals and trust signals | A foundation, C and D extensions |
+The initial focus is an offline PDF foundation for Windows. The accepted plan uses a Go core and native PDFium. An optional, separately bundled PyMuPDF Layout add-on is planned for advanced layout analysis. Later work may explore scientific document structure and researcher-assisted evidence review.
 
-Only DOC-A1 is active. Later milestones remain proposals.
+Scholar Documents is intended to work alongside Nexus Scholar, Scholar Corpus and Scholar Discovery. Their integration boundaries remain a subject of design and review.
 
-## Historical references
+## Project documents
 
-The original local checkout also contains two historical snapshots from [Nexus Scholar](https://github.com/nexus-scholar/nexus-scholar) at `a1c608a` under `docs/go-rewrite/modules/`. These Python-era notes are optional background and are excluded from the development baseline.
+The specifications describe intended behavior and decisions. They do not imply that later milestones are implemented.
+
+- [Product vision and roadmap](docs/FRD-0001-product-vision.md)
+- [Local PDF workflow](docs/FRD-0002-local-pdf-workflow.md)
+- [Scientific document structure](docs/FRD-0003-scientific-structure.md)
+- [Evidence and researcher verification](docs/FRD-0004-evidence-verification.md)
+- [PDF foundation decision](docs/IDR-0001-pdf-foundation.md)
+- [First development milestone](docs/DOC-A1-pdf-foundation.md)
+
+Contributors can find the development and review workflow in [AGENTS.md](AGENTS.md).
