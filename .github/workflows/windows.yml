@@ -1,0 +1,36 @@
+name: Windows native PDFium
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install pinned PDFium test binary
+        shell: pwsh
+        run: |
+          python -m pip install --target "$env:RUNNER_TEMP/pdfium" pypdfium2==5.16.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = "$env:RUNNER_TEMP/pdfium/pypdfium2_raw/pdfium.dll"
+          if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne '8CE04D95762C702E1CA4AD22DC32CB3FBC196DB80D77DFC9B5682059CB127EAA') { throw 'Unexpected PDFium DLL digest' }
+          "SCHOLAR_PDFIUM_DLL=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Formatting
+        shell: pwsh
+        run: |
+          $files = gofmt -l foundation_test.go foundation_windows.go cmd/doc-a1/main.go cmd/doc-a1/main_test.go
+          if ($files) { $files; throw 'Go files need formatting' }
+      - name: Test and vet
+        shell: pwsh
+        run: |
+          go test -count=1 -v ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
