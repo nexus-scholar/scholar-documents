@@ -30,3 +30,16 @@ Manager verifies the PR head, checks and scope before assigning the single indep
 Terra fixes confirmed issues on the same branch. Manager reviews the delta and fresh CI at the new head. A stale verdict does not approve new code. Escalate unresolved risk to Manager instead of starting repeated model reviews. Documentation-only changes get a direct Manager review and link checks.
 
 Manager alone authorizes merge after checking the exact head, required checks and unresolved findings. Verify main afterwards and report the merge SHA and any failures. Ask Mouadh before changing product scope, licensing, public visibility or destructive data behavior. Stop at the DOC-A1 review boundary.
+
+## Project planning references
+
+The [PDF foundation decision](docs/IDR-0001-pdf-foundation.md) records the planned Windows-first Go and native PDFium direction and the optional isolated Layout add-on. Only DOC-A1 is currently authorized for implementation. Later milestones are proposals.
+
+Read the relevant functional specification before changing behavior:
+
+- [Product vision and feature inventory](docs/FRD-0001-product-vision.md)
+- [Local PDF workflow](docs/FRD-0002-local-pdf-workflow.md)
+- [Scientific document structure](docs/FRD-0003-scientific-structure.md)
+- [Evidence and researcher verification](docs/FRD-0004-evidence-verification.md)
+
+Historical Python-era planning snapshots are background only and are excluded from the development baseline.
