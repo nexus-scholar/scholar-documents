@@ -17,6 +17,14 @@ import (
 // Physical page 2 is blank. Page 3 is cropped and rotated. Its visible phrase
 // occurs at two deliberately different positions; a third is clipped away.
 func fixturePDF() []byte {
+	return fixturePDFWithInheritedBounds(false)
+}
+
+func fixturePDFWithInheritedBounds(inherited bool) []byte {
+	return fixturePDFWithBounds(inherited, "20 20 280 280")
+}
+
+func fixturePDFWithBounds(inherited bool, crop string) []byte {
 	stream := "BT /F1 14 Tf 40 200 Td (stable result 42.75 mg) Tj ET\nBT /F1 14 Tf 40 130 Td (stable result 42.75 mg) Tj ET\nq 20 20 40 20 re W n BT /F1 14 Tf 100 80 Td (hidden marker 999) Tj ET Q\n"
 	imageStream := "q 100 0 0 100 80 80 cm /Im1 Do Q\n"
 	objects := []string{
@@ -29,6 +37,13 @@ func fixturePDF() []byte {
 		fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(imageStream), imageStream),
 		fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(stream), stream),
 		"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\nstream\nabc\nendstream",
+	}
+	objects[4] = strings.Replace(objects[4], "/CropBox [20 20 280 280]", "/CropBox ["+crop+"]", 1)
+	if inherited {
+		objects[1] = strings.Replace(objects[1], "/Type /Pages", "/Type /Pages /MediaBox [0 0 300 300]", 1)
+		for _, i := range []int{2, 3, 4} {
+			objects[i] = strings.Replace(objects[i], "/MediaBox [0 0 300 300] ", "", 1)
+		}
 	}
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.4\n")
@@ -44,6 +59,109 @@ func fixturePDF() []byte {
 	}
 	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets), xref)
 	return b.Bytes()
+}
+
+func TestEffectiveBoundsIntersectMediaAndCrop(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	p := filepath.Join(t.TempDir(), "intersection.pdf")
+	if err := os.WriteFile(p, fixturePDFWithBounds(true, "-20 -30 320 330"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	res, err := doc.Search("stable result 42.75 mg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Matches) != 2 {
+		t.Fatalf("matches: %d", len(res.Matches))
+	}
+	if got := res.Matches[1].CropBox; got != (Region{0, 0, 300, 300}) {
+		t.Fatalf("effective page bounds: %+v", got)
+	}
+	if _, err = Reopen(p, res.Matches[1]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInheritedBoundsSearchAndReopen(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	p := filepath.Join(t.TempDir(), "inherited.pdf")
+	if err := os.WriteFile(p, fixturePDFWithInheritedBounds(true), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	if _, err = doc.Render(1); err != nil {
+		t.Fatal(err)
+	}
+	res, err := doc.Search("stable result 42.75 mg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Matches) != 2 {
+		t.Fatalf("matches: %d", len(res.Matches))
+	}
+	loc := res.Matches[1]
+	if loc.CropBox != (Region{20, 20, 280, 280}) || loc.Rotation != 90 {
+		t.Fatalf("effective geometry: %+v", loc)
+	}
+	doc.Close()
+	if _, err = Reopen(p, loc); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLocatorValidationDoesNotScanUnrelatedPages(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	p := filepath.Join(t.TempDir(), "scope.pdf")
+	if err := os.WriteFile(p, fixturePDF(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	res, err := doc.Search("stable result 42.75 mg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := res.Matches[1]
+	original := native.loadPage
+	native.loadPage = func(h uintptr, index int32) uintptr {
+		if index == 0 {
+			return 0
+		}
+		return original(h, index)
+	}
+	defer func() { native.loadPage = original }()
+	if _, err = doc.Search(loc.Text); err == nil {
+		t.Fatal("expected unrelated page search to fail")
+	}
+	if _, err = Reopen(p, loc); err != nil {
+		t.Fatalf("reopen consulted another page: %v", err)
+	}
+	if _, err = doc.RenderHighlight(loc); err != nil {
+		t.Fatalf("highlight consulted another page: %v", err)
+	}
+	invalid := loc
+	invalid.Page = 0
+	if _, err = doc.RenderHighlight(invalid); err == nil || !strings.Contains(err.Error(), "invalid saved locator") {
+		t.Fatalf("invalid page was not rejected before searching: %v", err)
+	}
 }
 
 func TestVisibleSecondOccurrenceReopens(t *testing.T) {
