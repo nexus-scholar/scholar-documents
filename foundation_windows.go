@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -24,16 +25,19 @@ import (
 // Region uses PDF page coordinates in points, with the origin at the bottom left.
 type Region struct{ Left, Bottom, Right, Top float64 }
 type Locator struct {
-	Digest         [32]byte
-	Page           int
-	Region         Region
-	Text           string
-	Occurrence     int
-	CropBox        Region // Effective visible bounds, intersecting inherited media and crop boxes.
-	Rotation       int
-	EngineDigest   [32]byte
-	FilterRevision string
-	Visibility     string
+	Digest            [32]byte
+	Page              int
+	Region            Region
+	Text              string
+	HistoricalOrdinal int    // Unverified display metadata; CharacterIndices identify the selection.
+	CropBox           Region // Effective visible bounds, intersecting inherited media and crop boxes.
+	Rotation          int
+	EngineDigest      [32]byte
+	FilterRevision    string
+	Visibility        string
+	CharacterIndices  []int
+	ContextBefore     string
+	ContextAfter      string
 }
 
 // SearchResult reports pages with no extracted text. An empty text layer does
@@ -64,6 +68,9 @@ var dll *syscall.DLL
 var pageToDevice func(uintptr, int32, int32, int32, int32, int32, float64, float64, *int32, *int32) int32
 var engineDigest [32]byte
 
+// searchInvocations tracks passage-search entry for the direct-reopen invariant.
+var searchInvocations atomic.Uint64
+
 type pageSize struct{ Width, Height float32 }
 type pageBounds struct{ Left, Top, Right, Bottom float32 }
 
@@ -93,7 +100,7 @@ var native struct {
 	renderBitmap  func(uintptr, uintptr, int32, int32, int32, int32, int32, int32)
 }
 
-const filterRevision = "selective-render-difference-800-1600-v4"
+const filterRevision = "selective-render-difference-800-1600-v5"
 const maxDocumentBytes = 256 << 20
 
 func readBounded(path string) ([]byte, error) {
@@ -277,10 +284,15 @@ func bitmap(p uintptr, width, height int) ([]byte, error) {
 	runtime.KeepAlive(buf)
 	return buf, nil
 }
-func (d *Document) Render(n int) (image.Image, error) { return d.render(n, nil) }
+func (d *Document) Render(n int) (image.Image, error) { return d.render(n, nil, 800) }
 
 // RenderHighlight verifies the locator against the source before drawing it.
 func (d *Document) RenderHighlight(loc Locator) (image.Image, error) {
+	return d.RenderHighlightAtWidth(loc, 800)
+}
+
+// RenderHighlightAtWidth renders the same verified source region at a chosen width.
+func (d *Document) RenderHighlightAtWidth(loc Locator, width int) (image.Image, error) {
 	if loc.Digest != d.digest {
 		return nil, errors.New("source changed")
 	}
@@ -290,10 +302,10 @@ func (d *Document) RenderHighlight(loc Locator) (image.Image, error) {
 	if err := d.validateLocator(loc); err != nil {
 		return nil, err
 	}
-	return d.render(loc.Page, &loc.Region)
+	return d.render(loc.Page, &loc.Region, width)
 }
 
-func (d *Document) render(n int, region *Region) (image.Image, error) {
+func (d *Document) render(n int, region *Region, width int) (image.Image, error) {
 	lock.Lock()
 	defer lock.Unlock()
 	p, e := d.page(n)
@@ -305,7 +317,10 @@ func (d *Document) render(n int, region *Region) (image.Image, error) {
 	if native.pageSize(d.handle, int32(n-1), &size) == 0 || size.Width <= 0 || size.Height <= 0 {
 		return nil, errors.New("page dimensions unavailable")
 	}
-	w, h := 800, int(800*size.Height/size.Width+0.5)
+	if width < 1 || width > 2400 {
+		return nil, errors.New("render width exceeds limit")
+	}
+	w, h := width, int(float32(width)*size.Height/size.Width+0.5)
 	if h < 1 || h > 10000 {
 		return nil, errors.New("page dimensions exceed limit")
 	}
@@ -449,14 +464,118 @@ func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 	return hidden, nil
 }
 
+type inspectedPage struct {
+	chars   []character
+	objects map[uintptr]bool
+	text    []rune
+	indexes []int
+	raw     string
+}
+
+// inspectPage rechecks the current text layer and object visibility. It never
+// searches for a passage; callers can address its filtered characters by index.
+func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
+	var out inspectedPage
+	t := native.loadText(p)
+	if t == 0 {
+		return out, errors.New("page text unavailable")
+	}
+	defer native.closeText(t)
+	n := int(native.countChars(t))
+	if n < 0 || n > 1000000 {
+		return out, errors.New("page text exceeds limit")
+	}
+	out.chars = make([]character, 0, n)
+	out.objects = map[uintptr]bool{}
+	for i := 0; i < n; i++ {
+		c := character{r: rune(native.getUnicode(t, int32(i))), object: native.textObject(t, int32(i))}
+		boxOK := native.charBox(t, int32(i), &c.box.Left, &c.box.Right, &c.box.Bottom, &c.box.Top)
+		if boxOK == 0 && c.object != 0 && c.r > 32 {
+			return out, errors.New("character geometry unavailable")
+		}
+		out.chars = append(out.chars, c)
+		if c.object != 0 {
+			if _, ok := out.objects[c.object]; !ok {
+				clip := native.clipPath(c.object)
+				mode := native.renderMode(c.object)
+				out.objects[c.object] = mode == 3 || mode == 7 || (clip != 0 && native.clipPaths(clip) > 0)
+			}
+			if c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom && (c.box.Left >= crop.Right || c.box.Right <= crop.Left || c.box.Bottom >= crop.Top || c.box.Top <= crop.Bottom) {
+				out.objects[c.object] = true
+			}
+		}
+	}
+	var candidates []uintptr
+	seen := map[uintptr]bool{}
+	for _, c := range out.chars {
+		if c.object != 0 && out.objects[c.object] && !seen[c.object] {
+			candidates = append(candidates, c.object)
+			seen[c.object] = true
+		}
+	}
+	if len(candidates) > 500 {
+		return out, errors.New("page exceeds visibility-check object limit")
+	}
+	hidden, err := hiddenObjects(p, candidates)
+	if err != nil {
+		return out, err
+	}
+	var raw strings.Builder
+	for i, c := range out.chars {
+		raw.WriteRune(c.r)
+		if !hidden[c.object] {
+			out.text = append(out.text, c.r)
+			out.indexes = append(out.indexes, i)
+		}
+	}
+	out.raw = raw.String()
+	return out, nil
+}
+
+func selectionGeometry(page inspectedPage, indexes []int) (Region, string, error) {
+	var r Region
+	first := true
+	visibility := "not-verified"
+	for _, k := range indexes {
+		if k < 0 || k >= len(page.chars) {
+			return Region{}, "", errors.New("invalid character index")
+		}
+		c := page.chars[k]
+		if page.objects[c.object] {
+			visibility = "uncertain"
+		}
+		b := c.box
+		if b.Right <= b.Left || b.Top <= b.Bottom {
+			continue
+		}
+		if first {
+			r = b
+			first = false
+		} else {
+			r.Left = min(r.Left, b.Left)
+			r.Bottom = min(r.Bottom, b.Bottom)
+			r.Right = max(r.Right, b.Right)
+			r.Top = max(r.Top, b.Top)
+		}
+	}
+	if first {
+		return Region{}, "", errors.New("selection geometry unavailable")
+	}
+	return r, visibility, nil
+}
+
 func (d *Document) Search(query string) (SearchResult, error) { return d.search(query, 0) }
 
 // search limits validation to a single physical page when pageOnly is nonzero.
 func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
+	searchInvocations.Add(1)
 	var result SearchResult
 	result.Warnings = append(result.Warnings, "Visibility uses two raster scales; overlapping, invisible and OCR layers require source review.")
 	if query == "" {
 		return result, errors.New("empty query")
+	}
+	if len([]rune(query)) > 10000 {
+		return result, errors.New("query exceeds character limit")
 	}
 	lock.Lock()
 	defer lock.Unlock()
@@ -484,72 +603,16 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 			native.closePage(p)
 			return result, e
 		}
-		t := native.loadText(p)
-		if t == 0 {
-			native.closePage(p)
-			return result, errors.New("page text unavailable")
-		}
-		n := int(native.countChars(t))
-		if n < 0 || n > 1000000 {
-			native.closeText(t)
-			native.closePage(p)
-			return result, errors.New("page text exceeds limit")
-		}
-		if n == 0 {
-			result.NoTextPages = append(result.NoTextPages, page)
-		}
-		chars := make([]character, 0, n)
-		objects := map[uintptr]bool{}
-		for i := 0; i < n; i++ {
-			c := character{r: rune(native.getUnicode(t, int32(i))), object: native.textObject(t, int32(i))}
-			boxOK := native.charBox(t, int32(i), &c.box.Left, &c.box.Right, &c.box.Bottom, &c.box.Top)
-			if boxOK == 0 && c.object != 0 && c.r > 32 {
-				native.closeText(t)
-				native.closePage(p)
-				return result, errors.New("character geometry unavailable")
-			}
-			chars = append(chars, c)
-			if c.object != 0 {
-				if _, ok := objects[c.object]; !ok {
-					clip := native.clipPath(c.object)
-					mode := native.renderMode(c.object)
-					objects[c.object] = mode == 3 || mode == 7 || (clip != 0 && int32(native.clipPaths(clip)) > 0)
-				}
-				if c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom && (c.box.Left >= crop.Right || c.box.Right <= crop.Left || c.box.Bottom >= crop.Top || c.box.Top <= crop.Bottom) {
-					objects[c.object] = true
-				}
-			}
-		}
-		var candidates []uintptr
-		seen := map[uintptr]bool{}
-		for _, c := range chars {
-			if c.object != 0 && objects[c.object] && !seen[c.object] {
-				candidates = append(candidates, c.object)
-				seen[c.object] = true
-			}
-		}
-		if len(candidates) > 500 {
-			native.closeText(t)
-			native.closePage(p)
-			return result, errors.New("page exceeds visibility-check object limit")
-		}
-		hidden, e := hiddenObjects(p, candidates)
+		data, e := inspectPage(p, crop)
 		if e != nil {
-			native.closeText(t)
 			native.closePage(p)
 			return result, e
 		}
-		var text []rune
-		var indexes []int
-		var raw strings.Builder
-		for i, c := range chars {
-			raw.WriteRune(c.r)
-			if !hidden[c.object] {
-				text = append(text, c.r)
-				indexes = append(indexes, i)
-			}
+		if len(data.chars) == 0 {
+			result.NoTextPages = append(result.NoTextPages, page)
 		}
-		result.Pages = append(result.Pages, PageText{Page: page, Raw: raw.String(), Visible: string(text)})
+		text, indexes := data.text, data.indexes
+		result.Pages = append(result.Pages, PageText{Page: page, Raw: data.raw, Visible: string(text)})
 		q := []rune(query)
 		occ := 0
 		for i := 0; i+len(q) <= len(text); i++ {
@@ -557,32 +620,14 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 				continue
 			}
 			occ++
-			var r Region
-			first := true
-			visibility := "not-verified"
-			for _, k := range indexes[i : i+len(q)] {
-				if objects[chars[k].object] {
-					visibility = "uncertain"
-				}
-				b := chars[k].box
-				if b.Right <= b.Left || b.Top <= b.Bottom {
-					continue
-				}
-				if first {
-					r = b
-					first = false
-				} else {
-					r.Left = min(r.Left, b.Left)
-					r.Bottom = min(r.Bottom, b.Bottom)
-					r.Right = max(r.Right, b.Right)
-					r.Top = max(r.Top, b.Top)
-				}
+			chosen := append([]int(nil), indexes[i:i+len(q)]...)
+			r, visibility, err := selectionGeometry(data, chosen)
+			if err != nil {
+				native.closePage(p)
+				return result, err
 			}
-			if !first {
-				out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, Occurrence: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility})
-			}
+			out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, HistoricalOrdinal: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility, CharacterIndices: chosen, ContextBefore: string(text[max(0, i-16):i]), ContextAfter: string(text[i+len(q) : min(len(text), i+len(q)+16)])})
 		}
-		native.closeText(t)
 		native.closePage(p)
 	}
 	if err := d.checkSource(); err != nil {
@@ -606,28 +651,58 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 			occ = 0
 		}
 		occ++
-		out[i].Occurrence = occ
+		out[i].HistoricalOrdinal = occ
 	}
 	result.Matches = out
 	return result, nil
 }
 
-// validateLocator re-extracts the exact selection. A hash alone cannot prove
-// that a caller-supplied quote, occurrence and rectangle belong together.
+// validateLocator rechecks recorded page character indices without searching
+// for the passage. It verifies correspondence, not selection provenance.
 func (d *Document) validateLocator(loc Locator) error {
-	if loc.Text == "" || loc.Occurrence < 1 || loc.Page < 1 {
+	if loc.Text == "" || loc.Page < 1 || len(loc.CharacterIndices) == 0 || len(loc.CharacterIndices) != len([]rune(loc.Text)) || len(loc.CharacterIndices) > 10000 {
 		return errors.New("invalid saved locator")
 	}
-	result, err := d.search(loc.Text, loc.Page)
+	lock.Lock()
+	defer lock.Unlock()
+	p, err := d.page(loc.Page)
 	if err != nil {
 		return err
 	}
-	for _, match := range result.Matches {
-		if match == loc {
-			return nil
+	defer native.closePage(p)
+	crop, rotation, err := pageMetadata(p)
+	if err != nil {
+		return err
+	}
+	if crop != loc.CropBox || rotation != loc.Rotation {
+		return errors.New("locator page geometry changed")
+	}
+	data, err := inspectPage(p, crop)
+	if err != nil {
+		return err
+	}
+	first := loc.CharacterIndices[0]
+	pos := sort.SearchInts(data.indexes, first)
+	if pos >= len(data.indexes) || len(loc.CharacterIndices) > len(data.indexes)-pos {
+		return errors.New("saved character range unavailable")
+	}
+	for i, index := range loc.CharacterIndices {
+		if data.indexes[pos+i] != index {
+			return errors.New("saved character range changed")
 		}
 	}
-	return errors.New("saved locator does not match source")
+	end := pos + len(loc.CharacterIndices)
+	if string(data.text[pos:end]) != loc.Text || string(data.text[max(0, pos-16):pos]) != loc.ContextBefore || string(data.text[end:min(len(data.text), end+16)]) != loc.ContextAfter {
+		return errors.New("saved text or context changed")
+	}
+	r, visibility, err := selectionGeometry(data, loc.CharacterIndices)
+	if err != nil {
+		return err
+	}
+	if r != loc.Region || visibility != loc.Visibility {
+		return errors.New("saved geometry or visibility changed")
+	}
+	return d.checkSource()
 }
 func Reopen(path string, loc Locator) (Locator, error) {
 	digest, e := hashSource(path)
@@ -663,13 +738,13 @@ func Reopen(path string, loc Locator) (Locator, error) {
 	if metaErr != nil {
 		return Locator{}, metaErr
 	}
-	if loc.Page < 1 || loc.Page > d.PageCount() || loc.Text == "" || loc.Occurrence < 1 || loc.Region.Right <= loc.Region.Left || loc.Region.Top <= loc.Region.Bottom {
+	if loc.Page < 1 || loc.Page > d.PageCount() || loc.Text == "" || loc.Region.Right <= loc.Region.Left || loc.Region.Top <= loc.Region.Bottom {
 		return Locator{}, errors.New("invalid saved locator")
 	}
 	if e = d.validateLocator(loc); e != nil {
 		return Locator{}, e
 	}
-	if _, e = d.render(loc.Page, &loc.Region); e != nil {
+	if _, e = d.render(loc.Page, &loc.Region, 800); e != nil {
 		return Locator{}, e
 	}
 	return loc, nil

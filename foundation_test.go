@@ -3,9 +3,11 @@ package documents
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -164,6 +166,196 @@ func TestLocatorValidationDoesNotScanUnrelatedPages(t *testing.T) {
 	}
 }
 
+func TestDirectReopenUsesSavedRangeWithoutSearch(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	p := filepath.Join(t.TempDir(), "direct.pdf")
+	if err := os.WriteFile(p, fixturePDF(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	result, err := doc.Search("stable result 42.75 mg")
+	if err != nil || len(result.Matches) != 2 {
+		t.Fatalf("fixture: %v", err)
+	}
+	loc := result.Matches[1]
+	if len(loc.CharacterIndices) != len([]rune(loc.Text)) {
+		t.Fatal("selection range missing")
+	}
+	if loc.ContextBefore == "" && loc.ContextAfter == "" {
+		t.Fatal("surrounding context missing")
+	}
+	doc.Close()
+	searches := searchInvocations.Load()
+	got, err := Reopen(p, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err = Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	for _, width := range []int{800, 1600} {
+		im, e := doc.RenderHighlightAtWidth(got, width)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if im.Bounds().Dx() != width {
+			t.Fatalf("width: %d", im.Bounds().Dx())
+		}
+		left, right := width, -1
+		for y := im.Bounds().Min.Y; y < im.Bounds().Max.Y; y++ {
+			for x := 0; x < width; x++ {
+				r, g, b, _ := im.At(x, y).RGBA()
+				if r == 65535 && g == 0 && b == 0 {
+					left = min(left, x)
+					right = max(right, x)
+				}
+			}
+		}
+		center := (left + right) / 2
+		// Fixture's second authored line at y=130 appears near 42% of the
+		// rotated crop width. This expectation does not use extracted geometry.
+		if right < 0 || center < width*37/100 || center > width*48/100 {
+			t.Fatalf("highlight at width %d is in wrong region", width)
+		}
+	}
+	if searchInvocations.Load() != searches {
+		t.Fatal("reopen ran passage search")
+	}
+	bad := loc
+	bad.CharacterIndices = append([]int(nil), loc.CharacterIndices...)
+	bad.CharacterIndices[0]++
+	if _, err = Reopen(p, bad); err == nil {
+		t.Fatal("tampered range accepted")
+	}
+	bad = loc
+	bad.ContextBefore += "x"
+	if _, err = Reopen(p, bad); err == nil {
+		t.Fatal("tampered context accepted")
+	}
+	bad = loc
+	bad.HistoricalOrdinal = 999
+	if _, err = Reopen(p, bad); err != nil {
+		t.Fatalf("historical ordinal must not determine identity: %v", err)
+	}
+	other := result.Matches[0]
+	other.HistoricalOrdinal = loc.HistoricalOrdinal
+	checked, err := Reopen(p, other)
+	if err != nil || checked.Region != result.Matches[0].Region {
+		t.Fatal("ordinal overrode the saved page range")
+	}
+	for name, mutate := range map[string]func(*Locator){
+		"after context": func(l *Locator) { l.ContextAfter += "x" },
+		"page":          func(l *Locator) { l.Page = 1 },
+		"crop":          func(l *Locator) { l.CropBox.Left++ },
+		"rotation":      func(l *Locator) { l.Rotation = 0 },
+		"engine":        func(l *Locator) { l.EngineDigest[0] ^= 1 },
+		"filter":        func(l *Locator) { l.FilterRevision += "-old" },
+	} {
+		t.Run("reject "+name, func(t *testing.T) {
+			bad := loc
+			mutate(&bad)
+			if _, e := Reopen(p, bad); e == nil {
+				t.Fatal("tampered locator accepted")
+			}
+		})
+	}
+}
+
+func TestDirectReopenAfterProcessRestart(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	if pdf := os.Getenv("DOC_A1_CHILD_PDF"); pdf != "" {
+		b, err := os.ReadFile(os.Getenv("DOC_A1_CHILD_LOCATOR"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var loc Locator
+		if err = json.Unmarshal(b, &loc); err != nil {
+			t.Fatal(err)
+		}
+		before := searchInvocations.Load()
+		got, err := Reopen(pdf, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := Open(pdf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer doc.Close()
+		for _, width := range []int{800, 1600} {
+			im, e := doc.RenderHighlightAtWidth(got, width)
+			if e != nil {
+				t.Fatal(e)
+			}
+			left, right := width, -1
+			for y := 0; y < im.Bounds().Dy(); y++ {
+				for x := 0; x < width; x++ {
+					r, g, b, _ := im.At(x, y).RGBA()
+					if r == 65535 && g == 0 && b == 0 {
+						left = min(left, x)
+						right = max(right, x)
+					}
+				}
+			}
+			center := (left + right) / 2
+			if right < 0 || center < width*37/100 || center > width*48/100 {
+				t.Fatalf("fresh-process highlight at width %d is in wrong region", width)
+			}
+		}
+		if searchInvocations.Load() != before {
+			t.Fatal("fresh process invoked passage search")
+		}
+		return
+	}
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "restart.pdf")
+	locPath := filepath.Join(dir, "locator.json")
+	if err := os.WriteFile(pdf, fixturePDF(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Open(pdf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := doc.Search("stable result 42.75 mg")
+	if err != nil || len(result.Matches) != 2 {
+		doc.Close()
+		t.Fatalf("fixture: %v", err)
+	}
+	loc := result.Matches[1]
+	doc.Close()
+	if loc.Region.Bottom < 125 || loc.Region.Bottom > 145 {
+		t.Fatal("wrong second occurrence")
+	}
+	b, err := json.Marshal(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(locPath, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestDirectReopenAfterProcessRestart$")
+	cmd.Env = append(os.Environ(), "DOC_A1_CHILD_PDF="+pdf, "DOC_A1_CHILD_LOCATOR="+locPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fresh process: %v\n%s", err, out)
+	}
+}
+
 func TestVisibleSecondOccurrenceReopens(t *testing.T) {
 	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
 		t.Skip("set SCHOLAR_PDFIUM_DLL to a pinned native PDFium DLL")
@@ -232,7 +424,6 @@ func TestVisibleSecondOccurrenceReopens(t *testing.T) {
 	}
 	for name, mutate := range map[string]func(*Locator){
 		"text":       func(l *Locator) { l.Text = "never printed" },
-		"occurrence": func(l *Locator) { l.Occurrence = 99 },
 		"region":     func(l *Locator) { l.Region = matches[0].Region },
 		"visibility": func(l *Locator) { l.Visibility = "verified" },
 	} {
@@ -306,9 +497,24 @@ func TestPartiallyClippedTextIsUncertain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(suffix.Matches) != 1 {
+		t.Fatalf("expected one explicitly uncertain suffix, got %d", len(suffix.Matches))
+	}
 	for _, m := range suffix.Matches {
 		if m.Visibility != "uncertain" {
 			t.Fatal("partially clipped suffix silently treated as visible")
+		}
+		reopened, e := Reopen(p, m)
+		if e != nil {
+			t.Fatalf("uncertain match unavailable: %v", e)
+		}
+		if reopened.Visibility != "uncertain" {
+			t.Fatal("uncertain visibility was promoted")
+		}
+		forged := m
+		forged.Visibility = "not-verified"
+		if _, e = Reopen(p, forged); e == nil {
+			t.Fatal("altered visibility accepted")
 		}
 	}
 }
