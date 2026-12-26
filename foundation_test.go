@@ -7,7 +7,9 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -110,6 +112,28 @@ func TestVisibleSecondOccurrenceReopens(t *testing.T) {
 	if resolved.Region != locator.Region || resolved.Page != 3 || resolved.Digest != sha256.Sum256(original) {
 		t.Fatal("locator changed")
 	}
+	for name, mutate := range map[string]func(*Locator){
+		"text":       func(l *Locator) { l.Text = "never printed" },
+		"occurrence": func(l *Locator) { l.Occurrence = 99 },
+		"region":     func(l *Locator) { l.Region = matches[0].Region },
+		"visibility": func(l *Locator) { l.Visibility = "verified" },
+	} {
+		t.Run("reject forged "+name, func(t *testing.T) {
+			bad := locator
+			mutate(&bad)
+			if _, err := Reopen(p, bad); err == nil {
+				t.Fatal("accepted inconsistent locator")
+			}
+			d, e := Open(p)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer d.Close()
+			if _, e = d.RenderHighlight(bad); e == nil {
+				t.Fatal("direct highlight accepted inconsistent locator")
+			}
+		})
+	}
 	wrongProfile := locator
 	wrongProfile.FilterRevision = "obsolete"
 	if _, err := Reopen(p, wrongProfile); err == nil {
@@ -139,6 +163,135 @@ func TestVisibleSecondOccurrenceReopens(t *testing.T) {
 	}
 	if _, err := Reopen(p, locator); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Fatalf("changed bytes: %v", err)
+	}
+}
+
+func TestPartiallyClippedTextIsUncertain(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	p := filepath.Join(t.TempDir(), "clip.pdf")
+	data := bytes.Replace(fixturePDF(), []byte("20 20 40 20 re"), []byte("99 75 49 20 re"), 1)
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	prefix, err := doc.Search("hidden")
+	if err != nil || len(prefix.Matches) != 1 {
+		t.Fatalf("visible prefix unavailable: %v", err)
+	}
+	suffix, err := doc.Search("999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range suffix.Matches {
+		if m.Visibility != "uncertain" {
+			t.Fatal("partially clipped suffix silently treated as visible")
+		}
+	}
+}
+
+func TestOversizedReplacement(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	p := filepath.Join(t.TempDir(), "large.pdf")
+	if err := os.WriteFile(p, fixturePDF(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	res, err := d.Search("stable result 42.75 mg")
+	if err != nil || len(res.Matches) != 2 {
+		t.Fatalf("fixture %v", err)
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Truncate((256 << 20) + 1); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if _, err = Open(p); err == nil {
+		t.Fatal("opened oversized input")
+	}
+	if _, err = Reopen(p, res.Matches[1]); err == nil {
+		t.Fatal("reopened oversized replacement")
+	}
+	if _, err = d.Search("stable"); err == nil {
+		t.Fatal("searched oversized replacement")
+	}
+}
+
+func TestNativeGeometryAcrossGoroutines(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	p := filepath.Join(t.TempDir(), "parallel.pdf")
+	if err := os.WriteFile(p, fixturePDF(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 5)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			doc, err := Open(p)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer doc.Close()
+			runtime.GC()
+			r, err := doc.Search("stable result 42.75 mg")
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(r.Matches) != 2 || r.Matches[1].Region.Bottom < 125 || r.Matches[1].Region.Bottom > 145 {
+				errs <- fmt.Errorf("incorrect concurrent geometry")
+				return
+			}
+			_, err = doc.RenderHighlight(r.Matches[1])
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Error(e)
+	}
+}
+
+func TestCharacterBoxFailureIsExplicit(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	p := filepath.Join(t.TempDir(), "fixture.pdf")
+	if err := os.WriteFile(p, fixturePDF(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	original := native.charBox
+	native.charBox = func(uintptr, int32, *float64, *float64, *float64, *float64) int32 { return 0 }
+	defer func() { native.charBox = original }()
+	if _, err = d.Search("stable"); err == nil || !strings.Contains(err.Error(), "geometry unavailable") {
+		t.Fatalf("missing geometry was not reported: %v", err)
 	}
 }
 

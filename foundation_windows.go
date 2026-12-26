@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"io"
 	"os"
 	"runtime"
 	"sort"
@@ -32,6 +33,7 @@ type Locator struct {
 	Rotation       int
 	EngineDigest   [32]byte
 	FilterRevision string
+	Visibility     string
 }
 
 // SearchResult reports pages with no extracted text. An empty text layer does
@@ -59,13 +61,88 @@ type Document struct {
 
 var lock sync.Mutex
 var dll *syscall.DLL
-var procs map[string]*syscall.Proc
 var pageToDevice func(uintptr, int32, int32, int32, int32, int32, float64, float64, *int32, *int32) int32
 var engineDigest [32]byte
 
-const filterRevision = "selective-render-difference-800-1600-v2"
+type pageSize struct{ Width, Height float32 }
 
-func call(name string, args ...uintptr) uintptr { r, _, _ := procs[name].Call(args...); return r }
+var native struct {
+	init              func()
+	loadDocument      func(unsafe.Pointer, uintptr, *byte) uintptr
+	lastError         func() uint32
+	closeDocument     func(uintptr)
+	pageCount         func(uintptr) int32
+	pageSize          func(uintptr, int32, *pageSize) int32
+	cropBox, mediaBox func(uintptr, *float32, *float32, *float32, *float32) int32
+	rotation          func(uintptr) int32
+	loadPage          func(uintptr, int32) uintptr
+	closePage         func(uintptr)
+	loadText          func(uintptr) uintptr
+	closeText         func(uintptr)
+	countChars        func(uintptr) int32
+	getUnicode        func(uintptr, int32) uint32
+	textObject        func(uintptr, int32) uintptr
+	charBox           func(uintptr, int32, *float64, *float64, *float64, *float64) int32
+	renderMode        func(uintptr) int32
+	clipPath          func(uintptr) uintptr
+	clipPaths         func(uintptr) int32
+	setActive         func(uintptr, int32) int32
+	createBitmap      func(int32, int32, int32, unsafe.Pointer, int32) uintptr
+	destroyBitmap     func(uintptr)
+	renderBitmap      func(uintptr, uintptr, int32, int32, int32, int32, int32, int32)
+}
+
+const filterRevision = "selective-render-difference-800-1600-v3"
+const maxDocumentBytes = 256 << 20
+
+func readBounded(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxDocumentBytes {
+		return nil, errors.New("document exceeds 256 MiB limit")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxDocumentBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxDocumentBytes {
+		return nil, errors.New("document exceeds 256 MiB limit")
+	}
+	return b, nil
+}
+func hashSource(path string) ([32]byte, error) {
+	var digest [32]byte
+	f, err := os.Open(path)
+	if err != nil {
+		return digest, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return digest, err
+	}
+	if info.Size() > maxDocumentBytes {
+		return digest, errors.New("document exceeds 256 MiB limit")
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxDocumentBytes+1))
+	if err != nil {
+		return digest, err
+	}
+	if n > maxDocumentBytes {
+		return digest, errors.New("document exceeds 256 MiB limit")
+	}
+	copy(digest[:], h.Sum(nil))
+	return digest, nil
+}
+
 func initialize() error {
 	if dll != nil {
 		return nil
@@ -83,31 +160,26 @@ func initialize() error {
 		return fmt.Errorf("PDFium unavailable: %w", err)
 	}
 	names := []string{"FPDF_InitLibrary", "FPDF_LoadMemDocument64", "FPDF_GetLastError", "FPDF_CloseDocument", "FPDF_GetPageCount", "FPDF_GetPageSizeByIndexF", "FPDFPage_GetCropBox", "FPDFPage_GetMediaBox", "FPDFPage_GetRotation", "FPDF_LoadPage", "FPDF_ClosePage", "FPDFText_LoadPage", "FPDFText_ClosePage", "FPDFText_CountChars", "FPDFText_GetUnicode", "FPDFText_GetTextObject", "FPDFText_GetCharBox", "FPDFTextObj_GetTextRenderMode", "FPDFPageObj_GetClipPath", "FPDFClipPath_CountPaths", "FPDFPageObj_SetIsActive", "FPDFBitmap_CreateEx", "FPDFBitmap_Destroy", "FPDF_RenderPageBitmap", "FPDF_PageToDevice"}
-	p := make(map[string]*syscall.Proc)
 	for _, n := range names {
-		f, e := d.FindProc(n)
+		_, e := d.FindProc(n)
 		if e != nil {
 			d.Release()
 			return fmt.Errorf("PDFium unavailable: %w", e)
 		}
-		p[n] = f
 	}
-	dll, procs = d, p
+	dll = d
 	engineDigest = sha256.Sum256(engineBytes)
 	purego.RegisterLibFunc(&pageToDevice, uintptr(d.Handle), "FPDF_PageToDevice")
-	call("FPDF_InitLibrary")
+	bindings := map[string]any{"FPDF_InitLibrary": &native.init, "FPDF_LoadMemDocument64": &native.loadDocument, "FPDF_GetLastError": &native.lastError, "FPDF_CloseDocument": &native.closeDocument, "FPDF_GetPageCount": &native.pageCount, "FPDF_GetPageSizeByIndexF": &native.pageSize, "FPDFPage_GetCropBox": &native.cropBox, "FPDFPage_GetMediaBox": &native.mediaBox, "FPDFPage_GetRotation": &native.rotation, "FPDF_LoadPage": &native.loadPage, "FPDF_ClosePage": &native.closePage, "FPDFText_LoadPage": &native.loadText, "FPDFText_ClosePage": &native.closeText, "FPDFText_CountChars": &native.countChars, "FPDFText_GetUnicode": &native.getUnicode, "FPDFText_GetTextObject": &native.textObject, "FPDFText_GetCharBox": &native.charBox, "FPDFTextObj_GetTextRenderMode": &native.renderMode, "FPDFPageObj_GetClipPath": &native.clipPath, "FPDFClipPath_CountPaths": &native.clipPaths, "FPDFPageObj_SetIsActive": &native.setActive, "FPDFBitmap_CreateEx": &native.createBitmap, "FPDFBitmap_Destroy": &native.destroyBitmap, "FPDF_RenderPageBitmap": &native.renderBitmap}
+	for name, fn := range bindings {
+		purego.RegisterLibFunc(fn, uintptr(d.Handle), name)
+	}
+	native.init()
 	return nil
 }
 
 func Open(path string) (*Document, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if info.Size() > 256<<20 {
-		return nil, errors.New("document exceeds 256 MiB limit")
-	}
-	b, err := os.ReadFile(path)
+	b, err := readBounded(path)
 	if err != nil {
 		return nil, err
 	}
@@ -125,10 +197,10 @@ func Open(path string) (*Document, error) {
 	}
 	doc := &Document{path: path, data: b, digest: sha256.Sum256(b)}
 	doc.pin.Pin(&b[0])
-	h := call("FPDF_LoadMemDocument64", uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0)
+	h := native.loadDocument(unsafe.Pointer(&b[0]), uintptr(len(b)), nil)
 	if h == 0 {
 		doc.pin.Unpin()
-		code := call("FPDF_GetLastError")
+		code := native.lastError()
 		if code == 4 {
 			return nil, errors.New("password required")
 		}
@@ -136,7 +208,7 @@ func Open(path string) (*Document, error) {
 	}
 	doc.handle = h
 	if err := doc.checkSource(); err != nil {
-		call("FPDF_CloseDocument", h)
+		native.closeDocument(h)
 		doc.pin.Unpin()
 		return nil, err
 	}
@@ -146,7 +218,7 @@ func (d *Document) Close() error {
 	lock.Lock()
 	defer lock.Unlock()
 	if !d.closed {
-		call("FPDF_CloseDocument", d.handle)
+		native.closeDocument(d.handle)
 		d.pin.Unpin()
 		d.closed = true
 	}
@@ -158,7 +230,7 @@ func (d *Document) PageCount() int {
 	if d.closed {
 		return 0
 	}
-	return int(call("FPDF_GetPageCount", d.handle))
+	return int(native.pageCount(d.handle))
 }
 
 func (d *Document) page(n int) (uintptr, error) {
@@ -168,10 +240,10 @@ func (d *Document) page(n int) (uintptr, error) {
 	if err := d.checkSource(); err != nil {
 		return 0, err
 	}
-	if n < 1 || n > int(call("FPDF_GetPageCount", d.handle)) {
+	if n < 1 || n > int(native.pageCount(d.handle)) {
 		return 0, errors.New("invalid physical page")
 	}
-	p := call("FPDF_LoadPage", d.handle, uintptr(n-1))
+	p := native.loadPage(d.handle, int32(n-1))
 	if p == 0 {
 		return 0, errors.New("page load failed")
 	}
@@ -179,11 +251,11 @@ func (d *Document) page(n int) (uintptr, error) {
 }
 
 func (d *Document) checkSource() error {
-	b, err := os.ReadFile(d.path)
+	digest, err := hashSource(d.path)
 	if err != nil {
 		return fmt.Errorf("source unavailable: %w", err)
 	}
-	if sha256.Sum256(b) != d.digest {
+	if digest != d.digest {
 		return errors.New("source changed")
 	}
 	return nil
@@ -192,23 +264,30 @@ func (d *Document) checkSource() error {
 // bitmap renders into caller-selected device dimensions.
 func bitmap(p uintptr, width, height int) ([]byte, error) {
 	buf := bytes.Repeat([]byte{255}, width*height*4)
-	bm := call("FPDFBitmap_CreateEx", uintptr(width), uintptr(height), 4, uintptr(unsafe.Pointer(&buf[0])), uintptr(width*4))
+	var pin runtime.Pinner
+	pin.Pin(&buf[0])
+	defer pin.Unpin()
+	bm := native.createBitmap(int32(width), int32(height), 4, unsafe.Pointer(&buf[0]), int32(width*4))
 	if bm == 0 {
 		return nil, errors.New("bitmap creation failed")
 	}
-	call("FPDF_RenderPageBitmap", bm, p, 0, 0, uintptr(width), uintptr(height), 0, 0)
-	call("FPDFBitmap_Destroy", bm)
+	native.renderBitmap(bm, p, 0, 0, int32(width), int32(height), 0, 0)
+	native.destroyBitmap(bm)
+	runtime.KeepAlive(buf)
 	return buf, nil
 }
 func (d *Document) Render(n int) (image.Image, error) { return d.render(n, nil) }
 
-// RenderHighlight draws the locator on the source page without repeating a search.
+// RenderHighlight verifies the locator against the source before drawing it.
 func (d *Document) RenderHighlight(loc Locator) (image.Image, error) {
 	if loc.Digest != d.digest {
 		return nil, errors.New("source changed")
 	}
 	if loc.EngineDigest != engineDigest || loc.FilterRevision != filterRevision {
 		return nil, errors.New("locator engine or filter changed")
+	}
+	if err := d.validateLocator(loc); err != nil {
+		return nil, err
 	}
 	return d.render(loc.Page, &loc.Region)
 }
@@ -220,9 +299,9 @@ func (d *Document) render(n int, region *Region) (image.Image, error) {
 	if e != nil {
 		return nil, e
 	}
-	defer call("FPDF_ClosePage", p)
-	var size struct{ Width, Height float32 }
-	if call("FPDF_GetPageSizeByIndexF", d.handle, uintptr(n-1), uintptr(unsafe.Pointer(&size))) == 0 || size.Width <= 0 || size.Height <= 0 {
+	defer native.closePage(p)
+	var size pageSize
+	if native.pageSize(d.handle, int32(n-1), &size) == 0 || size.Width <= 0 || size.Height <= 0 {
 		return nil, errors.New("page dimensions unavailable")
 	}
 	w, h := 800, int(800*size.Height/size.Width+0.5)
@@ -273,12 +352,12 @@ type character struct {
 
 func pageMetadata(p uintptr) (Region, int, error) {
 	var l, b, r, t float32
-	if call("FPDFPage_GetCropBox", p, uintptr(unsafe.Pointer(&l)), uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&t))) == 0 {
-		if call("FPDFPage_GetMediaBox", p, uintptr(unsafe.Pointer(&l)), uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&r)), uintptr(unsafe.Pointer(&t))) == 0 {
+	if native.cropBox(p, &l, &b, &r, &t) == 0 {
+		if native.mediaBox(p, &l, &b, &r, &t) == 0 {
 			return Region{}, 0, errors.New("page bounds unavailable")
 		}
 	}
-	rot := int(call("FPDFPage_GetRotation", p))
+	rot := int(native.rotation(p))
 	if rot < 0 || rot > 3 {
 		return Region{}, 0, errors.New("page rotation unavailable")
 	}
@@ -298,10 +377,10 @@ func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 	}
 	set := func(group []uintptr, on uintptr) error {
 		for i, obj := range group {
-			if call("FPDFPageObj_SetIsActive", obj, on) == 0 {
+			if native.setActive(obj, int32(on)) == 0 {
 				if on == 0 {
 					for _, prev := range group[:i] {
-						call("FPDFPageObj_SetIsActive", prev, 1)
+						native.setActive(prev, 1)
 					}
 				}
 				return errors.New("visibility check unsupported")
@@ -386,25 +465,25 @@ func (d *Document) Search(query string) (SearchResult, error) {
 		return result, err
 	}
 	var out []Locator
-	for page := 1; page <= int(call("FPDF_GetPageCount", d.handle)); page++ {
+	for page := 1; page <= int(native.pageCount(d.handle)); page++ {
 		p, e := d.page(page)
 		if e != nil {
 			return result, e
 		}
 		crop, rotation, e := pageMetadata(p)
 		if e != nil {
-			call("FPDF_ClosePage", p)
+			native.closePage(p)
 			return result, e
 		}
-		t := call("FPDFText_LoadPage", p)
+		t := native.loadText(p)
 		if t == 0 {
-			call("FPDF_ClosePage", p)
+			native.closePage(p)
 			return result, errors.New("page text unavailable")
 		}
-		n := int(call("FPDFText_CountChars", t))
+		n := int(native.countChars(t))
 		if n < 0 || n > 1000000 {
-			call("FPDFText_ClosePage", t)
-			call("FPDF_ClosePage", p)
+			native.closeText(t)
+			native.closePage(p)
 			return result, errors.New("page text exceeds limit")
 		}
 		if n == 0 {
@@ -413,14 +492,19 @@ func (d *Document) Search(query string) (SearchResult, error) {
 		chars := make([]character, 0, n)
 		objects := map[uintptr]bool{}
 		for i := 0; i < n; i++ {
-			c := character{r: rune(call("FPDFText_GetUnicode", t, uintptr(i))), object: call("FPDFText_GetTextObject", t, uintptr(i))}
-			call("FPDFText_GetCharBox", t, uintptr(i), uintptr(unsafe.Pointer(&c.box.Left)), uintptr(unsafe.Pointer(&c.box.Right)), uintptr(unsafe.Pointer(&c.box.Bottom)), uintptr(unsafe.Pointer(&c.box.Top)))
+			c := character{r: rune(native.getUnicode(t, int32(i))), object: native.textObject(t, int32(i))}
+			boxOK := native.charBox(t, int32(i), &c.box.Left, &c.box.Right, &c.box.Bottom, &c.box.Top)
+			if boxOK == 0 && c.object != 0 && c.r > 32 {
+				native.closeText(t)
+				native.closePage(p)
+				return result, errors.New("character geometry unavailable")
+			}
 			chars = append(chars, c)
 			if c.object != 0 {
 				if _, ok := objects[c.object]; !ok {
-					clip := call("FPDFPageObj_GetClipPath", c.object)
-					mode := call("FPDFTextObj_GetTextRenderMode", c.object)
-					objects[c.object] = mode == 3 || mode == 7 || (clip != 0 && int32(call("FPDFClipPath_CountPaths", clip)) > 0)
+					clip := native.clipPath(c.object)
+					mode := native.renderMode(c.object)
+					objects[c.object] = mode == 3 || mode == 7 || (clip != 0 && int32(native.clipPaths(clip)) > 0)
 				}
 				if c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom && (c.box.Left >= crop.Right || c.box.Right <= crop.Left || c.box.Bottom >= crop.Top || c.box.Top <= crop.Bottom) {
 					objects[c.object] = true
@@ -436,14 +520,14 @@ func (d *Document) Search(query string) (SearchResult, error) {
 			}
 		}
 		if len(candidates) > 500 {
-			call("FPDFText_ClosePage", t)
-			call("FPDF_ClosePage", p)
+			native.closeText(t)
+			native.closePage(p)
 			return result, errors.New("page exceeds visibility-check object limit")
 		}
 		hidden, e := hiddenObjects(p, candidates)
 		if e != nil {
-			call("FPDFText_ClosePage", t)
-			call("FPDF_ClosePage", p)
+			native.closeText(t)
+			native.closePage(p)
 			return result, e
 		}
 		var text []rune
@@ -466,7 +550,11 @@ func (d *Document) Search(query string) (SearchResult, error) {
 			occ++
 			var r Region
 			first := true
+			visibility := "not-verified"
 			for _, k := range indexes[i : i+len(q)] {
+				if objects[chars[k].object] {
+					visibility = "uncertain"
+				}
 				b := chars[k].box
 				if b.Right <= b.Left || b.Top <= b.Bottom {
 					continue
@@ -482,11 +570,11 @@ func (d *Document) Search(query string) (SearchResult, error) {
 				}
 			}
 			if !first {
-				out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, Occurrence: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision})
+				out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, Occurrence: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility})
 			}
 		}
-		call("FPDFText_ClosePage", t)
-		call("FPDF_ClosePage", p)
+		native.closeText(t)
+		native.closePage(p)
 	}
 	if err := d.checkSource(); err != nil {
 		return result, err
@@ -514,12 +602,30 @@ func (d *Document) Search(query string) (SearchResult, error) {
 	result.Matches = out
 	return result, nil
 }
+
+// validateLocator re-extracts the exact selection. A hash alone cannot prove
+// that a caller-supplied quote, occurrence and rectangle belong together.
+func (d *Document) validateLocator(loc Locator) error {
+	if loc.Text == "" || loc.Occurrence < 1 {
+		return errors.New("invalid saved locator")
+	}
+	result, err := d.Search(loc.Text)
+	if err != nil {
+		return err
+	}
+	for _, match := range result.Matches {
+		if match == loc {
+			return nil
+		}
+	}
+	return errors.New("saved locator does not match source")
+}
 func Reopen(path string, loc Locator) (Locator, error) {
-	b, e := os.ReadFile(path)
+	digest, e := hashSource(path)
 	if e != nil {
 		return Locator{}, e
 	}
-	if sha256.Sum256(b) != loc.Digest {
+	if digest != loc.Digest {
 		return Locator{}, errors.New("source changed")
 	}
 	d, e := Open(path)
@@ -539,7 +645,7 @@ func Reopen(path string, loc Locator) (Locator, error) {
 		var crop Region
 		var rotation int
 		crop, rotation, metaErr = pageMetadata(p)
-		call("FPDF_ClosePage", p)
+		native.closePage(p)
 		if metaErr == nil && (crop != loc.CropBox || rotation != loc.Rotation) {
 			metaErr = errors.New("locator page geometry changed")
 		}
@@ -551,7 +657,10 @@ func Reopen(path string, loc Locator) (Locator, error) {
 	if loc.Page < 1 || loc.Page > d.PageCount() || loc.Text == "" || loc.Occurrence < 1 || loc.Region.Right <= loc.Region.Left || loc.Region.Top <= loc.Region.Bottom {
 		return Locator{}, errors.New("invalid saved locator")
 	}
-	if _, e = d.RenderHighlight(loc); e != nil {
+	if e = d.validateLocator(loc); e != nil {
+		return Locator{}, e
+	}
+	if _, e = d.render(loc.Page, &loc.Region); e != nil {
 		return Locator{}, e
 	}
 	return loc, nil
