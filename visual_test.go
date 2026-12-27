@@ -100,4 +100,12 @@ func TestVisualEvidenceValidation(t *testing.T) {
 	if _, err = d2.RenderRegionAtWidth(restored, 800); err == nil {
 		t.Fatal("accepted different document")
 	}
+	data = fixturePDF()
+	data[len(data)-3] ^= 1
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RenderRegionAtWidth(restored, 800); err == nil {
+		t.Fatal("accepted changed source")
+	}
 }
