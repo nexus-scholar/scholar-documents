@@ -16,6 +16,8 @@ These checks establish correspondence to the PDF. They do not authenticate who s
 
 The Go API's `SearchPages` accepts an inclusive, one-based physical-page range. Successful runs set `Complete`. When some pages fail, `ErrPartial` accompanies the successful page results and a `Failures` list. When all requested pages fail, the API returns `ErrAllPagesFailed`. A source change or read failure invalidates the whole run and returns no partial results. A failed page can be retried using a new range request. The example command does not publish an output when search returns an error.
 
+`PageInfo` and each successful page result include one-based physical identity, PDFium's effective visible bounds, rotation, dimensions in PDFium page units and any available PDF page label. Physical scale is unverified. A non-default /UserUnit can make these dimensions differ from physical points. The PDF label is document metadata and may differ from a number visibly printed on the page. Missing or invalid labels do not establish what is printed. An empty text layer remains uncertain rather than being classified as blank or image-only.
+
 Missing inputs use the standard file-not-found error. `ErrPasswordRequired`, `ErrUnsupported`, `ErrDamaged`, `ErrResourceLimit` and `ErrEngineUnavailable` distinguish the tested input states. The example does not prompt for passwords.
 
 Source checks during processing compare the complete file byte-for-byte with the pinned input snapshot. Opening and reopening retain SHA-256 document identity. The source is not locked: as with the previous streamed-hash checks, a modification and restoration entirely between checks cannot be observed. Each page check still reads the complete file, so large multi-page documents can incur substantial I/O.

@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,12 +19,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
 
-// Region uses PDF page coordinates in points, with the origin at the bottom left.
+// Region uses PDFium page coordinates in native user-space units, with the origin at the bottom left.
 type Region struct{ Left, Bottom, Right, Top float64 }
 type Locator struct {
 	Digest            [32]byte
@@ -83,7 +85,20 @@ var errPageLoad = errors.New("page load failed")
 // PageText preserves raw characters separately from visibility-filtered text.
 type PageText struct {
 	Page         int
+	Info         PageInfo
 	Raw, Visible string
+}
+
+// PageInfo describes one physical page. PDFLabel is document-provided metadata,
+// which can differ from a page number visibly printed in the document.
+type PageInfo struct {
+	Page                            int
+	WidthPageUnits, HeightPageUnits float32
+	Bounds                          Region
+	Rotation                        int
+	PDFLabel                        string
+	LabelAvailable                  bool
+	LabelIssue                      string
 }
 type Document struct {
 	path   string
@@ -111,6 +126,7 @@ var native struct {
 	closeDocument func(uintptr)
 	pageCount     func(uintptr) int32
 	pageSize      func(uintptr, int32, *pageSize) int32
+	pageLabel     func(uintptr, int32, *uint16, uint32) uint32
 	bounds        func(uintptr, *pageBounds) int32
 	rotation      func(uintptr) int32
 	loadPage      func(uintptr, int32) uintptr
@@ -252,7 +268,7 @@ func initialize() error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrEngineUnavailable, err)
 	}
-	names := []string{"FPDF_InitLibrary", "FPDF_LoadMemDocument64", "FPDF_GetLastError", "FPDF_CloseDocument", "FPDF_GetPageCount", "FPDF_GetPageSizeByIndexF", "FPDF_GetPageBoundingBox", "FPDFPage_GetRotation", "FPDF_LoadPage", "FPDF_ClosePage", "FPDFText_LoadPage", "FPDFText_ClosePage", "FPDFText_CountChars", "FPDFText_GetUnicode", "FPDFText_GetTextObject", "FPDFText_GetCharBox", "FPDFTextObj_GetTextRenderMode", "FPDFPageObj_GetClipPath", "FPDFClipPath_CountPaths", "FPDFPageObj_SetIsActive", "FPDFBitmap_CreateEx", "FPDFBitmap_Destroy", "FPDF_RenderPageBitmap", "FPDF_PageToDevice"}
+	names := []string{"FPDF_InitLibrary", "FPDF_LoadMemDocument64", "FPDF_GetLastError", "FPDF_CloseDocument", "FPDF_GetPageCount", "FPDF_GetPageSizeByIndexF", "FPDF_GetPageLabel", "FPDF_GetPageBoundingBox", "FPDFPage_GetRotation", "FPDF_LoadPage", "FPDF_ClosePage", "FPDFText_LoadPage", "FPDFText_ClosePage", "FPDFText_CountChars", "FPDFText_GetUnicode", "FPDFText_GetTextObject", "FPDFText_GetCharBox", "FPDFTextObj_GetTextRenderMode", "FPDFPageObj_GetClipPath", "FPDFClipPath_CountPaths", "FPDFPageObj_SetIsActive", "FPDFBitmap_CreateEx", "FPDFBitmap_Destroy", "FPDF_RenderPageBitmap", "FPDF_PageToDevice"}
 	for _, n := range names {
 		_, e := d.FindProc(n)
 		if e != nil {
@@ -269,7 +285,7 @@ func initialize() error {
 		return fmt.Errorf("%w: %v", ErrEngineUnavailable, err)
 	}
 	purego.RegisterLibFunc(&pageToDevice, uintptr(d.Handle), "FPDF_PageToDevice")
-	bindings := map[string]any{"FPDF_InitLibrary": &native.init, "FPDF_CloseDocument": &native.closeDocument, "FPDF_GetPageCount": &native.pageCount, "FPDF_GetPageSizeByIndexF": &native.pageSize, "FPDF_GetPageBoundingBox": &native.bounds, "FPDFPage_GetRotation": &native.rotation, "FPDF_LoadPage": &native.loadPage, "FPDF_ClosePage": &native.closePage, "FPDFText_LoadPage": &native.loadText, "FPDFText_ClosePage": &native.closeText, "FPDFText_CountChars": &native.countChars, "FPDFText_GetUnicode": &native.getUnicode, "FPDFText_GetTextObject": &native.textObject, "FPDFText_GetCharBox": &native.charBox, "FPDFTextObj_GetTextRenderMode": &native.renderMode, "FPDFPageObj_GetClipPath": &native.clipPath, "FPDFClipPath_CountPaths": &native.clipPaths, "FPDFPageObj_SetIsActive": &native.setActive, "FPDFBitmap_CreateEx": &native.createBitmap, "FPDFBitmap_Destroy": &native.destroyBitmap, "FPDF_RenderPageBitmap": &native.renderBitmap}
+	bindings := map[string]any{"FPDF_InitLibrary": &native.init, "FPDF_CloseDocument": &native.closeDocument, "FPDF_GetPageCount": &native.pageCount, "FPDF_GetPageSizeByIndexF": &native.pageSize, "FPDF_GetPageLabel": &native.pageLabel, "FPDF_GetPageBoundingBox": &native.bounds, "FPDFPage_GetRotation": &native.rotation, "FPDF_LoadPage": &native.loadPage, "FPDF_ClosePage": &native.closePage, "FPDFText_LoadPage": &native.loadText, "FPDFText_ClosePage": &native.closeText, "FPDFText_CountChars": &native.countChars, "FPDFText_GetUnicode": &native.getUnicode, "FPDFText_GetTextObject": &native.textObject, "FPDFText_GetCharBox": &native.charBox, "FPDFTextObj_GetTextRenderMode": &native.renderMode, "FPDFPageObj_GetClipPath": &native.clipPath, "FPDFClipPath_CountPaths": &native.clipPaths, "FPDFPageObj_SetIsActive": &native.setActive, "FPDFBitmap_CreateEx": &native.createBitmap, "FPDFBitmap_Destroy": &native.destroyBitmap, "FPDF_RenderPageBitmap": &native.renderBitmap}
 	for name, fn := range bindings {
 		purego.RegisterLibFunc(fn, uintptr(d.Handle), name)
 	}
@@ -481,6 +497,77 @@ func pageMetadata(p uintptr) (Region, int, error) {
 		return Region{}, 0, errors.New("page rotation unavailable")
 	}
 	return Region{float64(box.Left), float64(box.Bottom), float64(box.Right), float64(box.Top)}, rot * 90, nil
+}
+
+const maxPDFLabelBytes = 8192
+
+func (d *Document) pageInfoFromPage(p uintptr, n int) (PageInfo, error) {
+	info := PageInfo{Page: n}
+	var err error
+	info.Bounds, info.Rotation, err = pageMetadata(p)
+	if err != nil {
+		return PageInfo{}, err
+	}
+	var size pageSize
+	if native.pageSize(d.handle, int32(n-1), &size) == 0 || size.Width <= 0 || size.Height <= 0 || math.IsNaN(float64(size.Width)) || math.IsNaN(float64(size.Height)) || math.IsInf(float64(size.Width), 0) || math.IsInf(float64(size.Height), 0) {
+		return PageInfo{}, errors.New("page dimensions unavailable")
+	}
+	info.WidthPageUnits, info.HeightPageUnits = size.Width, size.Height
+	length := native.pageLabel(d.handle, int32(n-1), nil, 0)
+	if length == 0 {
+		info.LabelIssue = "unavailable"
+		return info, nil
+	}
+	if length < 2 || length%2 != 0 || length > maxPDFLabelBytes {
+		info.LabelIssue = "invalid or too long"
+		return info, nil
+	}
+	units := make([]uint16, int(length)/2)
+	written := native.pageLabel(d.handle, int32(n-1), &units[0], length)
+	runtime.KeepAlive(units)
+	if written != length || units[len(units)-1] != 0 {
+		info.LabelIssue = "invalid"
+		return info, nil
+	}
+	for i := 0; i < len(units)-1; i++ {
+		v := units[i]
+		if v == 0 {
+			info.LabelIssue = "invalid"
+			return info, nil
+		}
+		if v >= 0xD800 && v <= 0xDBFF {
+			if i+1 >= len(units)-1 || units[i+1] < 0xDC00 || units[i+1] > 0xDFFF {
+				info.LabelIssue = "invalid"
+				return info, nil
+			}
+			i++
+		} else if v >= 0xDC00 && v <= 0xDFFF {
+			info.LabelIssue = "invalid"
+			return info, nil
+		}
+	}
+	info.PDFLabel = string(utf16.Decode(units[:len(units)-1]))
+	info.LabelAvailable = true
+	return info, nil
+}
+
+// PageInfo obtains metadata for a one-based physical page without searching it.
+func (d *Document) PageInfo(n int) (PageInfo, error) {
+	lock.Lock()
+	defer lock.Unlock()
+	p, err := d.page(n)
+	if err != nil {
+		return PageInfo{}, err
+	}
+	defer native.closePage(p)
+	info, err := d.pageInfoFromPage(p, n)
+	if err != nil {
+		return PageInfo{}, err
+	}
+	if err = d.checkSource(); err != nil {
+		return PageInfo{}, err
+	}
+	return info, nil
 }
 
 // hiddenObjects follows the DOC-01.3 approach: compare candidate groups,
@@ -714,11 +801,15 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 			}
 			return SearchResult{}, e
 		}
-		crop, rotation, e := pageMetadata(p)
+		info, e := d.pageInfoFromPage(p, page)
 		if e != nil {
 			native.closePage(p)
 			result.Failures = append(result.Failures, PageFailure{page, e.Error()})
 			continue
+		}
+		crop, rotation := info.Bounds, info.Rotation
+		if info.LabelIssue != "" && info.LabelIssue != "unavailable" {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Page %d: PDF page label %s.", page, info.LabelIssue))
 		}
 		data, e := inspectPage(p, crop)
 		if e != nil {
@@ -753,7 +844,7 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 			result.Failures = append(result.Failures, PageFailure{page, pageErr.Error()})
 			continue
 		}
-		result.Pages = append(result.Pages, PageText{Page: page, Raw: data.raw, Visible: string(text)})
+		result.Pages = append(result.Pages, PageText{Page: page, Info: info, Raw: data.raw, Visible: string(text)})
 	}
 	if err := d.checkSource(); err != nil {
 		return SearchResult{}, err
