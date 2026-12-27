@@ -205,6 +205,60 @@ func TestNoMatchesDistinguishesPartialFromComplete(t *testing.T) {
 	}
 }
 
+// All content is synthetic. Each invisible text object is a separate PDF
+// object even when it contains the same glyph.
+func TestVisibilityCandidateBoundary(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	for _, tc := range []struct {
+		name            string
+		objects, glyphs int
+		fail            bool
+	}{
+		{"499 objects", 499, 1, false}, {"500 objects", 500, 1, false},
+		{"501 objects", 501, 1, true}, {"501 glyphs in one object", 1, 501, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stream strings.Builder
+			stream.WriteString("BT /F1 14 Tf 40 200 Td (visible control) Tj ET\n")
+			for i := 0; i < tc.objects; i++ {
+				fmt.Fprintf(&stream, "BT /F1 1 Tf 3 Tr %d %d Td (%s) Tj ET\n", 30+i%220, 30+i/220*3, strings.Repeat("x", tc.glyphs))
+			}
+			p := filepath.Join(t.TempDir(), "fixture.pdf")
+			if err := os.WriteFile(p, fixturePDFWithStream(false, "20 20 280 280", stream.String()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			doc, err := Open(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer doc.Close()
+			r, err := doc.SearchPages("visible control", 1, 3)
+			if tc.fail {
+				if !errors.Is(err, ErrPartial) || r.Complete || len(r.Pages) != 2 || len(r.Matches) != 0 || len(r.Failures) != 1 || r.Failures[0].Page != 3 || !strings.Contains(r.Failures[0].Reason, "501 candidates, limit 500") {
+					t.Fatalf("partial boundary: %+v %v", r, err)
+				}
+				failed, e := doc.SearchPages("visible control", 3, 3)
+				if !errors.Is(e, ErrAllPagesFailed) || len(failed.Failures) != 1 || len(failed.Matches) != 0 {
+					t.Fatalf("failed page: %+v %v", failed, e)
+				}
+			} else {
+				if err != nil || !r.Complete || len(r.Failures) != 0 || len(r.Matches) != 1 || r.Matches[0].Page != 3 {
+					t.Fatalf("visible control: %+v %v", r, err)
+				}
+				hidden, e := doc.SearchPages("x", 3, 3)
+				if e != nil || !hidden.Complete || len(hidden.Pages) != 1 || hidden.Pages[0].Page != 3 || len(hidden.Matches) != 0 {
+					t.Fatalf("hidden text: %+v %v", hidden, e)
+				}
+				if got, want := strings.Count(hidden.Pages[0].Raw, "x"), tc.objects*tc.glyphs; got != want {
+					t.Fatalf("raw hidden glyph count: got %d, want %d", got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestSourceMutationDiscardsPartialResults(t *testing.T) {
 	p, doc := recoveryFixture(t)
 	data := fixturePDF()
