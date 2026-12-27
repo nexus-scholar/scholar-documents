@@ -4,7 +4,9 @@ package documents
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -41,6 +43,27 @@ type Locator struct {
 	CharacterIndices  []int
 	ContextBefore     string
 	ContextAfter      string
+	Provenance        LocatorProvenance
+}
+
+// RunSummary records extraction details supplied by this process. The record
+// is not authenticated and does not establish who selected the passage.
+type RunSummary struct {
+	RequestedFirst, RequestedLast, DocumentPages                         int
+	ID, Coverage, Engine, EngineVersion, Model, ModelVersion             string
+	EngineDigest                                                         [32]byte
+	Profile, FilterRevision, TextLayer, TextTransform, GeometryTransform string
+	Warnings                                                             []string
+}
+
+// LocatorProvenance carries the run description and the locator's visibility.
+type LocatorProvenance struct {
+	RequestedFirst, RequestedLast, DocumentPages                         int
+	RunID, Coverage, Engine, EngineVersion, Model, ModelVersion          string
+	EngineDigest                                                         [32]byte
+	Profile, FilterRevision, TextLayer, TextTransform, GeometryTransform string
+	Visibility, Authenticity                                             string
+	Warnings                                                             []string
 }
 
 // SearchResult reports pages with no extracted text. An empty text layer does
@@ -52,6 +75,7 @@ type SearchResult struct {
 	Pages       []PageText
 	Failures    []PageFailure
 	Complete    bool
+	Run         RunSummary
 }
 
 // PageFailure identifies a physical page that could not be processed.
@@ -148,6 +172,22 @@ var native struct {
 
 const filterRevision = "selective-render-difference-800-1600-v5"
 const maxDocumentBytes = 256 << 20
+const extractionProfile = "pdfium-visible-text-v1"
+const visibilityWarning = "Visibility uses two raster scales; overlapping, invisible and OCR layers require source review."
+
+func newRunID(source io.Reader) (string, error) {
+	var b [16]byte
+	if _, err := io.ReadFull(source, b[:]); err != nil {
+		return "", fmt.Errorf("run identifier unavailable: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+func knownEngineVersion(digest [32]byte) string {
+	if hex.EncodeToString(digest[:]) == "8ce04d95762c702e1ca4ad22dc32cb3fbc196db80d77dfc9b5682059cb127eaa" {
+		return "161.0.8216.0"
+	}
+	return "unknown"
+}
 
 func readBounded(path string) ([]byte, error) {
 	f, err := os.Open(path)
@@ -769,7 +809,7 @@ func (d *Document) SearchPages(query string, first, last int) (SearchResult, err
 func (d *Document) search(query string, from, to int) (SearchResult, error) {
 	searchInvocations.Add(1)
 	var result SearchResult
-	result.Warnings = append(result.Warnings, "Visibility uses two raster scales; overlapping, invisible and OCR layers require source review.")
+	result.Warnings = append(result.Warnings, visibilityWarning)
 	if query == "" {
 		return result, errors.New("empty query")
 	}
@@ -792,6 +832,12 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 		}
 		first, last = from, to
 	}
+	runID, err := newRunID(rand.Reader)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	result.Run = RunSummary{RequestedFirst: first, RequestedLast: last, DocumentPages: int(native.pageCount(d.handle)), ID: runID, Engine: "PDFium", EngineVersion: knownEngineVersion(engineDigest), Model: "none", EngineDigest: engineDigest, Profile: extractionProfile, FilterRevision: filterRevision, TextLayer: "filtered", TextTransform: "exact Unicode; no normalization", GeometryTransform: "PDFium page units; bottom-left origin; effective bounds and rotation recorded"}
+	pageWarnings := map[int][]string{}
 	for page := first; page <= last; page++ {
 		p, e := d.page(page)
 		if e != nil {
@@ -809,7 +855,9 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 		}
 		crop, rotation := info.Bounds, info.Rotation
 		if info.LabelIssue != "" && info.LabelIssue != "unavailable" {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("Page %d: PDF page label %s.", page, info.LabelIssue))
+			warning := fmt.Sprintf("Page %d: PDF page label %s.", page, info.LabelIssue)
+			result.Warnings = append(result.Warnings, warning)
+			pageWarnings[page] = append(pageWarnings[page], warning)
 		}
 		data, e := inspectPage(p, crop)
 		if e != nil {
@@ -871,6 +919,24 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 	}
 	result.Matches = out
 	result.Complete = len(result.Failures) == 0
+	result.Run.Coverage = "complete"
+	if !result.Complete {
+		result.Run.Coverage = "partial"
+		if len(result.Pages) == 0 {
+			result.Run.Coverage = "failed"
+		}
+		result.Warnings = append(result.Warnings, "Search run did not cover every requested page.")
+	}
+	result.Run.Warnings = append([]string(nil), result.Warnings...)
+	for i := range result.Matches {
+		warnings := []string{visibilityWarning}
+		warnings = append(warnings, pageWarnings[result.Matches[i].Page]...)
+		if !result.Complete {
+			warnings = append(warnings, "Search run did not cover every requested page.")
+		}
+		r := result.Run
+		result.Matches[i].Provenance = LocatorProvenance{RequestedFirst: r.RequestedFirst, RequestedLast: r.RequestedLast, DocumentPages: r.DocumentPages, RunID: r.ID, Coverage: r.Coverage, Engine: r.Engine, EngineVersion: r.EngineVersion, Model: r.Model, ModelVersion: r.ModelVersion, EngineDigest: r.EngineDigest, Profile: r.Profile, FilterRevision: r.FilterRevision, TextLayer: r.TextLayer, TextTransform: r.TextTransform, GeometryTransform: r.GeometryTransform, Visibility: result.Matches[i].Visibility, Authenticity: "unverified", Warnings: warnings}
+	}
 	if !result.Complete {
 		if len(result.Pages) == 0 {
 			return result, fmt.Errorf("%w: %d page(s) failed; page %d: %s", ErrAllPagesFailed, len(result.Failures), result.Failures[0].Page, result.Failures[0].Reason)
@@ -880,11 +946,32 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 	return result, nil
 }
 
+func validateProvenance(loc Locator) error {
+	p := loc.Provenance
+	if p.RequestedFirst == 0 && p.RequestedLast == 0 && p.DocumentPages == 0 && p.RunID == "" && p.Coverage == "" && p.Engine == "" && p.EngineVersion == "" && p.Model == "" && p.ModelVersion == "" && p.EngineDigest == ([32]byte{}) && p.Profile == "" && p.FilterRevision == "" && p.TextLayer == "" && p.TextTransform == "" && p.GeometryTransform == "" && p.Visibility == "" && p.Authenticity == "" && len(p.Warnings) == 0 {
+		return nil
+	}
+	id, err := hex.DecodeString(p.RunID)
+	if err != nil || len(id) != 16 {
+		return errors.New("invalid locator provenance")
+	}
+	if p.RequestedFirst < 1 || p.RequestedFirst > loc.Page || p.RequestedLast < loc.Page || p.RequestedLast > p.DocumentPages {
+		return errors.New("invalid extraction page range")
+	}
+	if (p.Coverage != "complete" && p.Coverage != "partial") || p.Engine != "PDFium" || p.EngineVersion != knownEngineVersion(loc.EngineDigest) || p.Model != "none" || p.ModelVersion != "" || p.EngineDigest != loc.EngineDigest || p.Profile != extractionProfile || p.FilterRevision != loc.FilterRevision || p.TextLayer != "filtered" || p.TextTransform != "exact Unicode; no normalization" || p.GeometryTransform != "PDFium page units; bottom-left origin; effective bounds and rotation recorded" || p.Visibility != loc.Visibility || p.Authenticity != "unverified" || len(p.Warnings) == 0 || p.Warnings[0] != visibilityWarning {
+		return errors.New("inconsistent locator provenance")
+	}
+	return nil
+}
+
 // validateLocator rechecks recorded page character indices without searching
 // for the passage. It verifies correspondence, not selection provenance.
 func (d *Document) validateLocator(loc Locator) error {
 	if loc.Text == "" || loc.Page < 1 || len(loc.CharacterIndices) == 0 || len(loc.CharacterIndices) != len([]rune(loc.Text)) || len(loc.CharacterIndices) > 10000 {
 		return errors.New("invalid saved locator")
+	}
+	if err := validateProvenance(loc); err != nil {
+		return err
 	}
 	lock.Lock()
 	defer lock.Unlock()
@@ -893,6 +980,9 @@ func (d *Document) validateLocator(loc Locator) error {
 		return err
 	}
 	defer native.closePage(p)
+	if loc.Provenance.RunID != "" && loc.Provenance.DocumentPages != int(native.pageCount(d.handle)) {
+		return errors.New("document page count mismatch")
+	}
 	crop, rotation, err := pageMetadata(p)
 	if err != nil {
 		return err
