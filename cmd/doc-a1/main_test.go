@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,6 +59,29 @@ func TestVisualCommandsFreshProcess(t *testing.T) {
 	}
 	if _, err := os.Stat(output); err != nil {
 		t.Fatal(err)
+	}
+	f, err := os.Open(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	im, err := png.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pt := range [][2]int{{107, 400}, {266, 532}} {
+		found := false
+		for y := pt[1] - 2; y <= pt[1]+2; y++ {
+			for x := pt[0] - 2; x <= pt[0]+2; x++ {
+				r, g, b, _ := im.At(x, y).RGBA()
+				if r == 65535 && g == 0 && b == 0 {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing expected highlight corner near %v", pt)
+		}
 	}
 }
 

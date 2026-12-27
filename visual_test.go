@@ -4,11 +4,42 @@ package documents
 
 import (
 	"encoding/json"
+	"image"
 	"math"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func assertVisualBox(t *testing.T, im image.Image, want image.Rectangle) {
+	t.Helper()
+	b := im.Bounds()
+	got := image.Rectangle{Min: image.Pt(b.Max.X, b.Max.Y)}
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, _ := im.At(x, y).RGBA()
+			if r == 65535 && g == 0 && bl == 0 {
+				if x < got.Min.X {
+					got.Min.X = x
+				}
+				if y < got.Min.Y {
+					got.Min.Y = y
+				}
+				if x+1 > got.Max.X {
+					got.Max.X = x + 1
+				}
+				if y+1 > got.Max.Y {
+					got.Max.Y = y + 1
+				}
+			}
+		}
+	}
+	for _, delta := range []int{got.Min.X - want.Min.X, got.Min.Y - want.Min.Y, got.Max.X - want.Max.X, got.Max.Y - want.Max.Y} {
+		if delta < -2 || delta > 2 {
+			t.Fatalf("highlight box got %v want %v", got, want)
+		}
+	}
+}
 
 func TestVisualEvidenceOnImagePage(t *testing.T) {
 	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
@@ -32,13 +63,22 @@ func TestVisualEvidenceOnImagePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if _, err = d.RenderRegionAtWidth(loc, 1600); err != nil {
+	im, err := d.RenderRegionAtWidth(loc, 1600)
+	if err != nil {
 		t.Fatal(err)
 	}
+	assertVisualBox(t, im, image.Rect(480, 800, 800, 1120))
 	bad := loc
 	bad.Region.Right = bad.CropBox.Right + 1
 	if _, err = d.RenderRegionAtWidth(bad, 800); err == nil {
 		t.Fatal("accepted out of bounds")
+	}
+	// Page 2 shares page 1's geometry. Editable metadata cannot authenticate
+	// which of those pages the user originally selected.
+	changedPage := loc
+	changedPage.Page = 2
+	if _, err = d.RenderRegionAtWidth(changedPage, 800); err != nil {
+		t.Fatalf("same-geometry page is a valid editable record: %v", err)
 	}
 }
 
@@ -74,9 +114,11 @@ func TestVisualEvidenceValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, width := range []int{800, 1600} {
-		if _, err = d.RenderRegionAtWidth(restored, width); err != nil {
+		im, err := d.RenderRegionAtWidth(restored, width)
+		if err != nil {
 			t.Fatal(err)
 		}
+		assertVisualBox(t, im, image.Rect(width*80/260, width*20/260, width*130/260, width*80/260))
 	}
 	changed := restored
 	changed.Rotation = (changed.Rotation + 90) % 360
