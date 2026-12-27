@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"math"
 	"os"
 	"runtime"
 	"sort"
@@ -75,32 +76,40 @@ type pageSize struct{ Width, Height float32 }
 type pageBounds struct{ Left, Top, Right, Bottom float32 }
 
 var native struct {
-	init          func()
-	loadDocument  func(unsafe.Pointer, uintptr, *byte) uintptr
-	lastError     func() uint32
-	closeDocument func(uintptr)
-	pageCount     func(uintptr) int32
-	pageSize      func(uintptr, int32, *pageSize) int32
-	bounds        func(uintptr, *pageBounds) int32
-	rotation      func(uintptr) int32
-	loadPage      func(uintptr, int32) uintptr
-	closePage     func(uintptr)
-	loadText      func(uintptr) uintptr
-	closeText     func(uintptr)
-	countChars    func(uintptr) int32
-	getUnicode    func(uintptr, int32) uint32
-	textObject    func(uintptr, int32) uintptr
-	charBox       func(uintptr, int32, *float64, *float64, *float64, *float64) int32
-	renderMode    func(uintptr) int32
-	clipPath      func(uintptr) uintptr
-	clipPaths     func(uintptr) int32
-	setActive     func(uintptr, int32) int32
-	createBitmap  func(int32, int32, int32, unsafe.Pointer, int32) uintptr
-	destroyBitmap func(uintptr)
-	renderBitmap  func(uintptr, uintptr, int32, int32, int32, int32, int32, int32)
+	init            func()
+	loadDocument    func(unsafe.Pointer, uintptr, *byte) uintptr
+	lastError       func() uint32
+	closeDocument   func(uintptr)
+	pageCount       func(uintptr) int32
+	pageSize        func(uintptr, int32, *pageSize) int32
+	bounds          func(uintptr, *pageBounds) int32
+	rotation        func(uintptr) int32
+	loadPage        func(uintptr, int32) uintptr
+	closePage       func(uintptr)
+	loadText        func(uintptr) uintptr
+	closeText       func(uintptr)
+	countChars      func(uintptr) int32
+	getUnicode      func(uintptr, int32) uint32
+	textObject      func(uintptr, int32) uintptr
+	charBox         func(uintptr, int32, *float64, *float64, *float64, *float64) int32
+	renderMode      func(uintptr) int32
+	clipPath        func(uintptr) uintptr
+	clipPaths       func(uintptr) int32
+	clipSegments    func(uintptr, int32) int32
+	clipSegment     func(uintptr, int32, int32) uintptr
+	segmentType     func(uintptr) int32
+	segmentClosed   func(uintptr) int32
+	segmentPoint    func(uintptr, *float32, *float32) int32
+	pageObjectCount func(uintptr) int32
+	pageObject      func(uintptr, int32) uintptr
+	setActive       func(uintptr, int32) int32
+	createBitmap    func(int32, int32, int32, unsafe.Pointer, int32) uintptr
+	destroyBitmap   func(uintptr)
+	renderBitmap    func(uintptr, uintptr, int32, int32, int32, int32, int32, int32)
 }
 
-const filterRevision = "selective-render-difference-800-1600-v5"
+const filterRevision = "selective-render-difference-rect-clip-v6"
+const hiddenBoundary = '\uFFFC'
 const maxDocumentBytes = 256 << 20
 
 func readBounded(path string) ([]byte, error) {
@@ -167,7 +176,7 @@ func initialize() error {
 	if err != nil {
 		return fmt.Errorf("PDFium unavailable: %w", err)
 	}
-	names := []string{"FPDF_InitLibrary", "FPDF_LoadMemDocument64", "FPDF_GetLastError", "FPDF_CloseDocument", "FPDF_GetPageCount", "FPDF_GetPageSizeByIndexF", "FPDF_GetPageBoundingBox", "FPDFPage_GetRotation", "FPDF_LoadPage", "FPDF_ClosePage", "FPDFText_LoadPage", "FPDFText_ClosePage", "FPDFText_CountChars", "FPDFText_GetUnicode", "FPDFText_GetTextObject", "FPDFText_GetCharBox", "FPDFTextObj_GetTextRenderMode", "FPDFPageObj_GetClipPath", "FPDFClipPath_CountPaths", "FPDFPageObj_SetIsActive", "FPDFBitmap_CreateEx", "FPDFBitmap_Destroy", "FPDF_RenderPageBitmap", "FPDF_PageToDevice"}
+	names := []string{"FPDF_InitLibrary", "FPDF_LoadMemDocument64", "FPDF_GetLastError", "FPDF_CloseDocument", "FPDF_GetPageCount", "FPDF_GetPageSizeByIndexF", "FPDF_GetPageBoundingBox", "FPDFPage_GetRotation", "FPDF_LoadPage", "FPDF_ClosePage", "FPDFText_LoadPage", "FPDFText_ClosePage", "FPDFText_CountChars", "FPDFText_GetUnicode", "FPDFText_GetTextObject", "FPDFText_GetCharBox", "FPDFTextObj_GetTextRenderMode", "FPDFPageObj_GetClipPath", "FPDFClipPath_CountPaths", "FPDFClipPath_CountPathSegments", "FPDFClipPath_GetPathSegment", "FPDFPathSegment_GetType", "FPDFPathSegment_GetClose", "FPDFPathSegment_GetPoint", "FPDFPage_CountObjects", "FPDFPage_GetObject", "FPDFPageObj_SetIsActive", "FPDFBitmap_CreateEx", "FPDFBitmap_Destroy", "FPDF_RenderPageBitmap", "FPDF_PageToDevice"}
 	for _, n := range names {
 		_, e := d.FindProc(n)
 		if e != nil {
@@ -178,7 +187,7 @@ func initialize() error {
 	dll = d
 	engineDigest = sha256.Sum256(engineBytes)
 	purego.RegisterLibFunc(&pageToDevice, uintptr(d.Handle), "FPDF_PageToDevice")
-	bindings := map[string]any{"FPDF_InitLibrary": &native.init, "FPDF_LoadMemDocument64": &native.loadDocument, "FPDF_GetLastError": &native.lastError, "FPDF_CloseDocument": &native.closeDocument, "FPDF_GetPageCount": &native.pageCount, "FPDF_GetPageSizeByIndexF": &native.pageSize, "FPDF_GetPageBoundingBox": &native.bounds, "FPDFPage_GetRotation": &native.rotation, "FPDF_LoadPage": &native.loadPage, "FPDF_ClosePage": &native.closePage, "FPDFText_LoadPage": &native.loadText, "FPDFText_ClosePage": &native.closeText, "FPDFText_CountChars": &native.countChars, "FPDFText_GetUnicode": &native.getUnicode, "FPDFText_GetTextObject": &native.textObject, "FPDFText_GetCharBox": &native.charBox, "FPDFTextObj_GetTextRenderMode": &native.renderMode, "FPDFPageObj_GetClipPath": &native.clipPath, "FPDFClipPath_CountPaths": &native.clipPaths, "FPDFPageObj_SetIsActive": &native.setActive, "FPDFBitmap_CreateEx": &native.createBitmap, "FPDFBitmap_Destroy": &native.destroyBitmap, "FPDF_RenderPageBitmap": &native.renderBitmap}
+	bindings := map[string]any{"FPDF_InitLibrary": &native.init, "FPDF_LoadMemDocument64": &native.loadDocument, "FPDF_GetLastError": &native.lastError, "FPDF_CloseDocument": &native.closeDocument, "FPDF_GetPageCount": &native.pageCount, "FPDF_GetPageSizeByIndexF": &native.pageSize, "FPDF_GetPageBoundingBox": &native.bounds, "FPDFPage_GetRotation": &native.rotation, "FPDF_LoadPage": &native.loadPage, "FPDF_ClosePage": &native.closePage, "FPDFText_LoadPage": &native.loadText, "FPDFText_ClosePage": &native.closeText, "FPDFText_CountChars": &native.countChars, "FPDFText_GetUnicode": &native.getUnicode, "FPDFText_GetTextObject": &native.textObject, "FPDFText_GetCharBox": &native.charBox, "FPDFTextObj_GetTextRenderMode": &native.renderMode, "FPDFPageObj_GetClipPath": &native.clipPath, "FPDFClipPath_CountPaths": &native.clipPaths, "FPDFClipPath_CountPathSegments": &native.clipSegments, "FPDFClipPath_GetPathSegment": &native.clipSegment, "FPDFPathSegment_GetType": &native.segmentType, "FPDFPathSegment_GetClose": &native.segmentClosed, "FPDFPathSegment_GetPoint": &native.segmentPoint, "FPDFPage_CountObjects": &native.pageObjectCount, "FPDFPage_GetObject": &native.pageObject, "FPDFPageObj_SetIsActive": &native.setActive, "FPDFBitmap_CreateEx": &native.createBitmap, "FPDFBitmap_Destroy": &native.destroyBitmap, "FPDF_RenderPageBitmap": &native.renderBitmap}
 	for name, fn := range bindings {
 		purego.RegisterLibFunc(fn, uintptr(d.Handle), name)
 	}
@@ -361,9 +370,10 @@ func (d *Document) render(n int, region *Region, width int) (image.Image, error)
 }
 
 type character struct {
-	r      rune
-	box    Region
-	object uintptr
+	r         rune
+	box       Region
+	object    uintptr
+	uncertain bool
 }
 
 func pageMetadata(p uintptr) (Region, int, error) {
@@ -470,6 +480,59 @@ type inspectedPage struct {
 	text    []rune
 	indexes []int
 	raw     string
+	omitted int
+}
+
+// rectangularClip accepts only a single, closed axis-aligned rectangle. Any
+// malformed, curved, compound or unavailable path stays unresolved. PDFium's
+// path points for top-level page objects use page coordinates in the tested
+// native build; nested form objects are deliberately excluded by the caller.
+func rectangularClip(obj uintptr) (Region, bool) {
+	clip := native.clipPath(obj)
+	if clip == 0 || native.clipPaths(clip) != 1 || native.clipSegments(clip, 0) != 5 {
+		return Region{}, false
+	}
+	type point struct{ x, y float64 }
+	var points [5]point
+	for i := 0; i < 5; i++ {
+		seg := native.clipSegment(clip, 0, int32(i))
+		if seg == 0 {
+			return Region{}, false
+		}
+		kind := native.segmentType(seg)
+		if (i == 0 && kind != 2) || (i > 0 && kind != 0) || (i < 4 && native.segmentClosed(seg) != 0) || (i == 4 && native.segmentClosed(seg) == 0) {
+			return Region{}, false
+		}
+		var x, y float32
+		if native.segmentPoint(seg, &x, &y) == 0 || math.IsNaN(float64(x)) || math.IsNaN(float64(y)) || math.IsInf(float64(x), 0) || math.IsInf(float64(y), 0) {
+			return Region{}, false
+		}
+		points[i] = point{float64(x), float64(y)}
+	}
+	if points[0] != points[4] {
+		return Region{}, false
+	}
+	r := Region{points[0].x, points[0].y, points[0].x, points[0].y}
+	for i := 0; i < 4; i++ {
+		a, b := points[i], points[i+1]
+		if (a.x == b.x) == (a.y == b.y) {
+			return Region{}, false
+		}
+		r.Left = min(r.Left, a.x)
+		r.Right = max(r.Right, a.x)
+		r.Bottom = min(r.Bottom, a.y)
+		r.Top = max(r.Top, a.y)
+	}
+	if r.Right <= r.Left || r.Top <= r.Bottom {
+		return Region{}, false
+	}
+	for i := 0; i < 4; i++ {
+		p := points[i]
+		if (p.x != r.Left && p.x != r.Right) || (p.y != r.Bottom && p.y != r.Top) {
+			return Region{}, false
+		}
+	}
+	return r, true
 }
 
 // inspectPage rechecks the current text layer and object visibility. It never
@@ -487,8 +550,20 @@ func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
 	}
 	out.chars = make([]character, 0, n)
 	out.objects = map[uintptr]bool{}
+	topLevel := map[uintptr]bool{}
+	objectCount := native.pageObjectCount(p)
+	if objectCount >= 0 && objectCount <= 1000000 {
+		for i := int32(0); i < objectCount; i++ {
+			obj := native.pageObject(p, i)
+			if obj != 0 {
+				topLevel[obj] = true
+			}
+		}
+	}
+	clips := map[uintptr]Region{}
 	for i := 0; i < n; i++ {
 		c := character{r: rune(native.getUnicode(t, int32(i))), object: native.textObject(t, int32(i))}
+		c.uncertain = c.r > 32 && (c.object == 0 || !topLevel[c.object])
 		boxOK := native.charBox(t, int32(i), &c.box.Left, &c.box.Right, &c.box.Bottom, &c.box.Top)
 		if boxOK == 0 && c.object != 0 && c.r > 32 {
 			return out, errors.New("character geometry unavailable")
@@ -499,6 +574,11 @@ func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
 				clip := native.clipPath(c.object)
 				mode := native.renderMode(c.object)
 				out.objects[c.object] = mode == 3 || mode == 7 || (clip != 0 && native.clipPaths(clip) > 0)
+				if topLevel[c.object] {
+					if rect, ok := rectangularClip(c.object); ok {
+						clips[c.object] = rect
+					}
+				}
 			}
 			if c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom && (c.box.Left >= crop.Right || c.box.Right <= crop.Left || c.box.Bottom >= crop.Top || c.box.Top <= crop.Bottom) {
 				out.objects[c.object] = true
@@ -521,12 +601,26 @@ func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
 		return out, err
 	}
 	var raw strings.Builder
+	boundary := false
 	for i, c := range out.chars {
 		raw.WriteRune(c.r)
-		if !hidden[c.object] {
-			out.text = append(out.text, c.r)
-			out.indexes = append(out.indexes, i)
+		outside := false
+		if clip, ok := clips[c.object]; ok && c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom {
+			const margin = 0.5
+			outside = c.box.Right < clip.Left-margin || c.box.Left > clip.Right+margin || c.box.Top < clip.Bottom-margin || c.box.Bottom > clip.Top+margin
 		}
+		if hidden[c.object] || outside {
+			out.omitted++
+			if !boundary {
+				out.text = append(out.text, hiddenBoundary)
+				out.indexes = append(out.indexes, i)
+				boundary = true
+			}
+			continue
+		}
+		boundary = false
+		out.text = append(out.text, c.r)
+		out.indexes = append(out.indexes, i)
 	}
 	out.raw = raw.String()
 	return out, nil
@@ -541,7 +635,7 @@ func selectionGeometry(page inspectedPage, indexes []int) (Region, string, error
 			return Region{}, "", errors.New("invalid character index")
 		}
 		c := page.chars[k]
-		if page.objects[c.object] {
+		if c.uncertain || page.objects[c.object] {
 			visibility = "uncertain"
 		}
 		b := c.box
@@ -573,6 +667,9 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 	result.Warnings = append(result.Warnings, "Visibility uses two raster scales; overlapping, invisible and OCR layers require source review.")
 	if query == "" {
 		return result, errors.New("empty query")
+	}
+	if strings.ContainsRune(query, hiddenBoundary) {
+		return result, errors.New("query contains reserved hidden-content boundary")
 	}
 	if len([]rune(query)) > 10000 {
 		return result, errors.New("query exceeds character limit")
@@ -610,6 +707,9 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 		}
 		if len(data.chars) == 0 {
 			result.NoTextPages = append(result.NoTextPages, page)
+		}
+		if data.omitted > 0 {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Page %d: %d characters omitted from filtered text; raw text may include hidden or OCR layers.", page, data.omitted))
 		}
 		text, indexes := data.text, data.indexes
 		result.Pages = append(result.Pages, PageText{Page: page, Raw: data.raw, Visible: string(text)})
