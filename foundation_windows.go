@@ -47,7 +47,37 @@ type SearchResult struct {
 	NoTextPages []int
 	Warnings    []string
 	Pages       []PageText
+	Failures    []PageFailure
+	Complete    bool
 }
+
+// PageFailure identifies a physical page that could not be processed.
+type PageFailure struct {
+	Page   int
+	Reason string
+}
+
+// ErrPartial reports that at least one requested page could not be processed.
+var ErrPartial = errors.New("partial page coverage")
+
+// ErrAllPagesFailed reports that none of the requested pages could be processed.
+var ErrAllPagesFailed = errors.New("all requested pages failed")
+
+// ErrPasswordRequired identifies an encrypted PDF that needs a password.
+var ErrPasswordRequired = errors.New("password required")
+
+// ErrUnsupported identifies input that is not a supported PDF or security handler.
+var ErrUnsupported = errors.New("unsupported input")
+
+// ErrDamaged identifies a PDF whose format could not be parsed.
+var ErrDamaged = errors.New("damaged PDF")
+
+// ErrResourceLimit identifies input that exceeds a documented safety bound.
+var ErrResourceLimit = errors.New("resource limit exceeded")
+
+// ErrEngineUnavailable identifies a missing or incompatible PDFium library.
+var ErrEngineUnavailable = errors.New("PDFium unavailable")
+var errPageLoad = errors.New("page load failed")
 
 // PageText preserves raw characters separately from visibility-filtered text.
 type PageText struct {
@@ -65,6 +95,7 @@ type Document struct {
 
 var lock sync.Mutex
 var dll *syscall.DLL
+var loadDocumentProc *syscall.Proc
 var pageToDevice func(uintptr, int32, int32, int32, int32, int32, float64, float64, *int32, *int32) int32
 var engineDigest [32]byte
 
@@ -76,8 +107,6 @@ type pageBounds struct{ Left, Top, Right, Bottom float32 }
 
 var native struct {
 	init          func()
-	loadDocument  func(unsafe.Pointer, uintptr, *byte) uintptr
-	lastError     func() uint32
 	closeDocument func(uintptr)
 	pageCount     func(uintptr) int32
 	pageSize      func(uintptr, int32, *pageSize) int32
@@ -114,14 +143,14 @@ func readBounded(path string) ([]byte, error) {
 		return nil, err
 	}
 	if info.Size() > maxDocumentBytes {
-		return nil, errors.New("document exceeds 256 MiB limit")
+		return nil, fmt.Errorf("%w: document exceeds 256 MiB limit", ErrResourceLimit)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxDocumentBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(b) > maxDocumentBytes {
-		return nil, errors.New("document exceeds 256 MiB limit")
+		return nil, fmt.Errorf("%w: document exceeds 256 MiB limit", ErrResourceLimit)
 	}
 	return b, nil
 }
@@ -137,7 +166,7 @@ func hashSource(path string) ([32]byte, error) {
 		return digest, err
 	}
 	if info.Size() > maxDocumentBytes {
-		return digest, errors.New("document exceeds 256 MiB limit")
+		return digest, fmt.Errorf("%w: document exceeds 256 MiB limit", ErrResourceLimit)
 	}
 	h := sha256.New()
 	n, err := io.Copy(h, io.LimitReader(f, maxDocumentBytes+1))
@@ -145,7 +174,7 @@ func hashSource(path string) ([32]byte, error) {
 		return digest, err
 	}
 	if n > maxDocumentBytes {
-		return digest, errors.New("document exceeds 256 MiB limit")
+		return digest, fmt.Errorf("%w: document exceeds 256 MiB limit", ErrResourceLimit)
 	}
 	copy(digest[:], h.Sum(nil))
 	return digest, nil
@@ -157,28 +186,34 @@ func initialize() error {
 	}
 	path := os.Getenv("SCHOLAR_PDFIUM_DLL")
 	if path == "" {
-		return errors.New("PDFium unavailable: SCHOLAR_PDFIUM_DLL is unset")
+		return fmt.Errorf("%w: SCHOLAR_PDFIUM_DLL is unset", ErrEngineUnavailable)
 	}
 	engineBytes, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("PDFium unavailable: %w", err)
+		return fmt.Errorf("%w: %v", ErrEngineUnavailable, err)
 	}
 	d, err := syscall.LoadDLL(path)
 	if err != nil {
-		return fmt.Errorf("PDFium unavailable: %w", err)
+		return fmt.Errorf("%w: %v", ErrEngineUnavailable, err)
 	}
 	names := []string{"FPDF_InitLibrary", "FPDF_LoadMemDocument64", "FPDF_GetLastError", "FPDF_CloseDocument", "FPDF_GetPageCount", "FPDF_GetPageSizeByIndexF", "FPDF_GetPageBoundingBox", "FPDFPage_GetRotation", "FPDF_LoadPage", "FPDF_ClosePage", "FPDFText_LoadPage", "FPDFText_ClosePage", "FPDFText_CountChars", "FPDFText_GetUnicode", "FPDFText_GetTextObject", "FPDFText_GetCharBox", "FPDFTextObj_GetTextRenderMode", "FPDFPageObj_GetClipPath", "FPDFClipPath_CountPaths", "FPDFPageObj_SetIsActive", "FPDFBitmap_CreateEx", "FPDFBitmap_Destroy", "FPDF_RenderPageBitmap", "FPDF_PageToDevice"}
 	for _, n := range names {
 		_, e := d.FindProc(n)
 		if e != nil {
 			d.Release()
-			return fmt.Errorf("PDFium unavailable: %w", e)
+			return fmt.Errorf("%w: %v", ErrEngineUnavailable, e)
 		}
 	}
 	dll = d
 	engineDigest = sha256.Sum256(engineBytes)
+	loadDocumentProc, err = d.FindProc("FPDF_LoadMemDocument64")
+	if err != nil {
+		d.Release()
+		dll = nil
+		return fmt.Errorf("%w: %v", ErrEngineUnavailable, err)
+	}
 	purego.RegisterLibFunc(&pageToDevice, uintptr(d.Handle), "FPDF_PageToDevice")
-	bindings := map[string]any{"FPDF_InitLibrary": &native.init, "FPDF_LoadMemDocument64": &native.loadDocument, "FPDF_GetLastError": &native.lastError, "FPDF_CloseDocument": &native.closeDocument, "FPDF_GetPageCount": &native.pageCount, "FPDF_GetPageSizeByIndexF": &native.pageSize, "FPDF_GetPageBoundingBox": &native.bounds, "FPDFPage_GetRotation": &native.rotation, "FPDF_LoadPage": &native.loadPage, "FPDF_ClosePage": &native.closePage, "FPDFText_LoadPage": &native.loadText, "FPDFText_ClosePage": &native.closeText, "FPDFText_CountChars": &native.countChars, "FPDFText_GetUnicode": &native.getUnicode, "FPDFText_GetTextObject": &native.textObject, "FPDFText_GetCharBox": &native.charBox, "FPDFTextObj_GetTextRenderMode": &native.renderMode, "FPDFPageObj_GetClipPath": &native.clipPath, "FPDFClipPath_CountPaths": &native.clipPaths, "FPDFPageObj_SetIsActive": &native.setActive, "FPDFBitmap_CreateEx": &native.createBitmap, "FPDFBitmap_Destroy": &native.destroyBitmap, "FPDF_RenderPageBitmap": &native.renderBitmap}
+	bindings := map[string]any{"FPDF_InitLibrary": &native.init, "FPDF_CloseDocument": &native.closeDocument, "FPDF_GetPageCount": &native.pageCount, "FPDF_GetPageSizeByIndexF": &native.pageSize, "FPDF_GetPageBoundingBox": &native.bounds, "FPDFPage_GetRotation": &native.rotation, "FPDF_LoadPage": &native.loadPage, "FPDF_ClosePage": &native.closePage, "FPDFText_LoadPage": &native.loadText, "FPDFText_ClosePage": &native.closeText, "FPDFText_CountChars": &native.countChars, "FPDFText_GetUnicode": &native.getUnicode, "FPDFText_GetTextObject": &native.textObject, "FPDFText_GetCharBox": &native.charBox, "FPDFTextObj_GetTextRenderMode": &native.renderMode, "FPDFPageObj_GetClipPath": &native.clipPath, "FPDFClipPath_CountPaths": &native.clipPaths, "FPDFPageObj_SetIsActive": &native.setActive, "FPDFBitmap_CreateEx": &native.createBitmap, "FPDFBitmap_Destroy": &native.destroyBitmap, "FPDF_RenderPageBitmap": &native.renderBitmap}
 	for name, fn := range bindings {
 		purego.RegisterLibFunc(fn, uintptr(d.Handle), name)
 	}
@@ -192,11 +227,11 @@ func Open(path string) (*Document, error) {
 		return nil, err
 	}
 	if len(b) == 0 {
-		return nil, errors.New("unsupported input: PDF header missing")
+		return nil, fmt.Errorf("%w: PDF header missing", ErrUnsupported)
 	}
 	header := b[:min(len(b), 1024)]
 	if !bytes.Contains(header, []byte("%PDF-")) {
-		return nil, errors.New("unsupported input: PDF header missing")
+		return nil, fmt.Errorf("%w: PDF header missing", ErrUnsupported)
 	}
 	lock.Lock()
 	defer lock.Unlock()
@@ -205,14 +240,26 @@ func Open(path string) (*Document, error) {
 	}
 	doc := &Document{path: path, data: b, digest: sha256.Sum256(b)}
 	doc.pin.Pin(&b[0])
-	h := native.loadDocument(unsafe.Pointer(&b[0]), uintptr(len(b)), nil)
+	// On Windows PDFium stores this error in the thread's OS last-error slot.
+	// Proc.Call returns the value captured immediately after the native call.
+	h, _, callErr := loadDocumentProc.Call(uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0)
+	runtime.KeepAlive(b)
 	if h == 0 {
 		doc.pin.Unpin()
-		code := native.lastError()
-		if code == 4 {
-			return nil, errors.New("password required")
+		var code syscall.Errno
+		if !errors.As(callErr, &code) {
+			return nil, fmt.Errorf("PDFium load failed: %w", callErr)
 		}
-		return nil, fmt.Errorf("damaged PDF (PDFium error %d)", code)
+		switch code {
+		case 4:
+			return nil, ErrPasswordRequired
+		case 3:
+			return nil, fmt.Errorf("%w (PDFium error %d)", ErrDamaged, code)
+		case 5:
+			return nil, fmt.Errorf("%w: PDF security handler (PDFium error %d)", ErrUnsupported, code)
+		default:
+			return nil, fmt.Errorf("PDFium load failed (error %d)", code)
+		}
 	}
 	doc.handle = h
 	if err := doc.checkSource(); err != nil {
@@ -253,7 +300,7 @@ func (d *Document) page(n int) (uintptr, error) {
 	}
 	p := native.loadPage(d.handle, int32(n-1))
 	if p == 0 {
-		return 0, errors.New("page load failed")
+		return 0, errPageLoad
 	}
 	return p, nil
 }
@@ -564,10 +611,17 @@ func selectionGeometry(page inspectedPage, indexes []int) (Region, string, error
 	return r, visibility, nil
 }
 
-func (d *Document) Search(query string) (SearchResult, error) { return d.search(query, 0) }
+func (d *Document) Search(query string) (SearchResult, error) { return d.search(query, 0, 0) }
 
-// search limits validation to a single physical page when pageOnly is nonzero.
-func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
+// SearchPages searches an inclusive one-based physical-page range.
+func (d *Document) SearchPages(query string, first, last int) (SearchResult, error) {
+	if first < 1 || last < first {
+		return SearchResult{}, errors.New("invalid physical page range")
+	}
+	return d.search(query, first, last)
+}
+
+func (d *Document) search(query string, from, to int) (SearchResult, error) {
 	searchInvocations.Add(1)
 	var result SearchResult
 	result.Warnings = append(result.Warnings, "Visibility uses two raster scales; overlapping, invisible and OCR layers require source review.")
@@ -587,34 +641,41 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 	}
 	var out []Locator
 	first, last := 1, int(native.pageCount(d.handle))
-	if pageOnly != 0 {
-		if pageOnly < 1 || pageOnly > last {
-			return result, errors.New("invalid physical page")
+	if from != 0 {
+		if from < 1 || to < from || to > last {
+			return SearchResult{}, errors.New("invalid physical page range")
 		}
-		first, last = pageOnly, pageOnly
+		first, last = from, to
 	}
 	for page := first; page <= last; page++ {
 		p, e := d.page(page)
 		if e != nil {
-			return result, e
+			if errors.Is(e, errPageLoad) {
+				result.Failures = append(result.Failures, PageFailure{page, e.Error()})
+				continue
+			}
+			return SearchResult{}, e
 		}
 		crop, rotation, e := pageMetadata(p)
 		if e != nil {
 			native.closePage(p)
-			return result, e
+			result.Failures = append(result.Failures, PageFailure{page, e.Error()})
+			continue
 		}
 		data, e := inspectPage(p, crop)
 		if e != nil {
 			native.closePage(p)
-			return result, e
+			result.Failures = append(result.Failures, PageFailure{page, e.Error()})
+			continue
 		}
 		if len(data.chars) == 0 {
 			result.NoTextPages = append(result.NoTextPages, page)
 		}
 		text, indexes := data.text, data.indexes
-		result.Pages = append(result.Pages, PageText{Page: page, Raw: data.raw, Visible: string(text)})
 		q := []rune(query)
 		occ := 0
+		pageStart := len(out)
+		var pageErr error
 		for i := 0; i+len(q) <= len(text); i++ {
 			if string(text[i:i+len(q)]) != query {
 				continue
@@ -623,15 +684,21 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 			chosen := append([]int(nil), indexes[i:i+len(q)]...)
 			r, visibility, err := selectionGeometry(data, chosen)
 			if err != nil {
-				native.closePage(p)
-				return result, err
+				pageErr = err
+				break
 			}
 			out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, HistoricalOrdinal: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility, CharacterIndices: chosen, ContextBefore: string(text[max(0, i-16):i]), ContextAfter: string(text[i+len(q) : min(len(text), i+len(q)+16)])})
 		}
 		native.closePage(p)
+		if pageErr != nil {
+			out = out[:pageStart]
+			result.Failures = append(result.Failures, PageFailure{page, pageErr.Error()})
+			continue
+		}
+		result.Pages = append(result.Pages, PageText{Page: page, Raw: data.raw, Visible: string(text)})
 	}
 	if err := d.checkSource(); err != nil {
-		return result, err
+		return SearchResult{}, err
 	}
 	// Establish deterministic page-coordinate order for repeated passages.
 	// This is geometric ordering, not a claim about semantic reading order.
@@ -654,6 +721,13 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 		out[i].HistoricalOrdinal = occ
 	}
 	result.Matches = out
+	result.Complete = len(result.Failures) == 0
+	if !result.Complete {
+		if len(result.Pages) == 0 {
+			return result, fmt.Errorf("%w: %d page(s) failed; page %d: %s", ErrAllPagesFailed, len(result.Failures), result.Failures[0].Page, result.Failures[0].Reason)
+		}
+		return result, fmt.Errorf("%w: %d page(s) failed; page %d: %s", ErrPartial, len(result.Failures), result.Failures[0].Page, result.Failures[0].Reason)
+	}
 	return result, nil
 }
 
