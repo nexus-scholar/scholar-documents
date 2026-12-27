@@ -555,6 +555,57 @@ func TestRectangularPartialClipExcludesInvisibleSuffix(t *testing.T) {
 	}
 }
 
+func TestStrokedGlyphOutsideCharacterBoxIsRetained(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	stream := "q 30 70 70 30 re W n 12 w BT /F1 14 Tf 1 Tr 102 80 Td (H) Tj ET Q\n"
+	p := filepath.Join(t.TempDir(), "stroke.pdf")
+	if err := os.WriteFile(p, fixturePDFWithStream(false, "20 20 280 280", stream), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	page := native.loadPage(doc.handle, 2)
+	if page == 0 {
+		t.Fatal("page unavailable")
+	}
+	defer native.closePage(page)
+	textPage := native.loadText(page)
+	if textPage == 0 {
+		t.Fatal("text unavailable")
+	}
+	defer native.closeText(textPage)
+	object := native.textObject(textPage, 0)
+	if object == 0 {
+		t.Fatal("text object unavailable")
+	}
+	for _, size := range []int{800, 1600} {
+		before, e := bitmap(page, size, size)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if native.setActive(object, 0) == 0 {
+			t.Fatal("disable failed")
+		}
+		after, e := bitmap(page, size, size)
+		restored := native.setActive(object, 1)
+		if e != nil || restored == 0 {
+			t.Fatal("render or restoration failed")
+		}
+		if bytes.Equal(before, after) {
+			t.Fatalf("stroke did not paint at %d", size)
+		}
+	}
+	r, err := doc.Search("H")
+	if err != nil || len(r.Matches) != 1 || r.Matches[0].Visibility != "uncertain" {
+		t.Fatalf("visible stroked glyph was lost or promoted: matches=%d err=%v", len(r.Matches), err)
+	}
+}
+
 func TestTransformedRectangularClips(t *testing.T) {
 	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
 		t.Skip("native PDFium DLL unavailable")

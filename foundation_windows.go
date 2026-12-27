@@ -765,7 +765,9 @@ func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
 				clip := native.clipPath(c.object)
 				mode := native.renderMode(c.object)
 				out.objects[c.object] = mode == 3 || mode == 7 || (clip != 0 && native.clipPaths(clip) > 0)
-				if topLevel[c.object] {
+				// PDFium's character box does not include stroke width. Applying
+				// box-based clipping to stroked text can discard visible paint.
+				if topLevel[c.object] && mode == 0 {
 					if rect, ok := rectangularClip(c.object); ok {
 						clips[c.object] = rect
 					}
