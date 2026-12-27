@@ -1,20 +1,20 @@
 # Scholar Documents
 
-Scholar Documents is a planned tool for researchers who need to inspect scientific PDFs and trace evidence back to its source. It is part of the Nexus Scholar project and is designed to keep researchers in control of how they interpret and verify their materials.
+Scholar Documents helps researchers return to the page behind a quotation. Search a local scientific PDF, save the exact passage and reopen the highlighted region to check the source.
 
-**Project status:** The first PDF foundation milestone is in development. There is no production release or supported installer yet. The capabilities described below are goals, not features available for use today.
+**v0.1.0 development baseline** · Windows x64 · Go library and command-line example
 
-## What it aims to help with
+This source release is for developers evaluating the PDF workflow. It requires a separately supplied PDFium DLL. A graphical reader, installer and bundled runtime are outside this release.
 
-Scientific documents can make it difficult to return from a search result or extracted passage to the exact place where it appears. Scholar Documents aims to help researchers work with local PDFs, find relevant passages and check them against the original pages.
+## Try the evidence workflow
 
-A first workflow would look like this:
+1. Follow the [Windows example](cmd/doc-a1/README.md) to build the tool and generate a synthetic paper with a repeated phrase.
+2. Save the second occurrence. The locator records the source fingerprint, physical page, character positions, surrounding text, geometry and extraction details.
+3. Close the program. Reopen the saved passage in a new process and compare the highlighted page with the text. Changes to the source bytes invalidate the locator.
 
-1. Open a local PDF and search for a passage.
-2. Select the intended occurrence and save its source location.
-3. Reopen the document later and inspect the highlighted passage on its original page.
+The Go library also supports page ranges, cancellation and partial results. Inspect coverage and warnings before interpreting a search. Scans can have no searchable text, and complex clipping or unusual glyphs can hide or distort a match.
 
-The design preserves the distinction between extracted text and evidence a researcher has checked. Scanned pages, complex layouts, tables and mathematical notation can require additional processing or human interpretation. A search with incomplete text coverage cannot establish that a passage is absent.
+A matching locator links text to a PDF. It cannot prove who selected the passage or whether a researcher verified the claim. Keep locator files and rendered pages private.
 
 ## Direction
 
