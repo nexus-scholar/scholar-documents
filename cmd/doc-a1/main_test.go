@@ -12,7 +12,20 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	documents "github.com/nexus-scholar/scholar-documents"
 )
+
+func TestCoverageDiagnostics(t *testing.T) {
+	var out bytes.Buffer
+	r := documents.SearchResult{Failures: []documents.PageFailure{{Page: 2, Reason: "page unavailable"}, {Page: 4, Reason: "visibility limit"}}}
+	writeCoverage(&out, r)
+	for _, want := range []string{"Page 2: page unavailable", "Page 4: visibility limit"} {
+		if !bytes.Contains(out.Bytes(), []byte(want)) {
+			t.Fatalf("missing %q in %q", want, out.String())
+		}
+	}
+}
 
 func TestInterruptedPublicationDoesNotPublish(t *testing.T) {
 	if dest := os.Getenv("DOC_A1_INTERRUPT_DEST"); dest != "" {

@@ -184,6 +184,27 @@ func TestAllRequestedPagesFail(t *testing.T) {
 	}
 }
 
+func TestNoMatchesDistinguishesPartialFromComplete(t *testing.T) {
+	_, doc := recoveryFixture(t)
+	original := native.loadPage
+	defer func() { native.loadPage = original }()
+	native.loadPage = func(h uintptr, index int32) uintptr {
+		if index == 1 {
+			return 0
+		}
+		return original(h, index)
+	}
+	r, err := doc.SearchPages("not present in fixture", 1, 3)
+	if !errors.Is(err, ErrPartial) || r.Complete || len(r.Matches) != 0 || len(r.Failures) != 1 || r.Failures[0].Page != 2 || len(r.Pages) != 2 {
+		t.Fatalf("partial zero matches: %+v %v", r, err)
+	}
+	native.loadPage = original
+	r, err = doc.SearchPages("not present in fixture", 1, 3)
+	if err != nil || !r.Complete || len(r.Matches) != 0 || len(r.Failures) != 0 || len(r.Pages) != 3 {
+		t.Fatalf("complete zero matches: %+v %v", r, err)
+	}
+}
+
 func TestSourceMutationDiscardsPartialResults(t *testing.T) {
 	p, doc := recoveryFixture(t)
 	data := fixturePDF()

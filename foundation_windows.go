@@ -735,7 +735,7 @@ func hiddenObjects(ctx context.Context, p uintptr, candidates []uintptr) (map[ui
 			return nil, restore
 		}
 		if !bytes.Equal(before, after) {
-			return nil, errors.New("uncertain overlapping text")
+			return nil, fmt.Errorf("uncertain overlapping text at %d-pixel visibility check", size)
 		}
 	}
 	return hidden, nil
@@ -871,7 +871,7 @@ func inspectPage(ctx context.Context, p uintptr, crop Region) (inspectedPage, er
 		}
 	}
 	if len(candidates) > 500 {
-		return out, errors.New("page exceeds visibility-check object limit")
+		return out, fmt.Errorf("page exceeds visibility-check object limit: %d candidates, limit 500", len(candidates))
 	}
 	hidden, err := hiddenObjects(ctx, p, candidates)
 	if err != nil {
