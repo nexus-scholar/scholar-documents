@@ -103,3 +103,33 @@ func TestCommandsRejectSourceAndLocatorOutputs(t *testing.T) {
 		t.Fatalf("locator changed: %v", err)
 	}
 }
+
+func TestFailedSelectionDoesNotPublishOrReplaceOutput(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "input.pdf")
+	if err := os.WriteFile(pdf, fixture(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.json")
+	if err := run([]string{"doc-a1", "select", pdf, "phrase absent", missing}); err == nil {
+		t.Fatal("failed search reported success")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("failed selection published output: %v", err)
+	}
+	old := filepath.Join(dir, "existing.json")
+	before := []byte("prior data")
+	if err := os.WriteFile(old, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"doc-a1", "select", pdf, "phrase absent", old}); err == nil {
+		t.Fatal("failed search reported success")
+	}
+	after, err := os.ReadFile(old)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("prior output changed")
+	}
+}
