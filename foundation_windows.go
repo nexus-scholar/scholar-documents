@@ -4,7 +4,10 @@ package documents
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -19,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -41,6 +45,27 @@ type Locator struct {
 	CharacterIndices  []int
 	ContextBefore     string
 	ContextAfter      string
+	Provenance        LocatorProvenance
+}
+
+// RunSummary records extraction details supplied by this process. The record
+// is not authenticated and does not establish who selected the passage.
+type RunSummary struct {
+	RequestedFirst, RequestedLast, DocumentPages                         int
+	ID, Coverage, Engine, EngineVersion, Model, ModelVersion             string
+	EngineDigest                                                         [32]byte
+	Profile, FilterRevision, TextLayer, TextTransform, GeometryTransform string
+	Warnings                                                             []string
+}
+
+// LocatorProvenance carries the run description and the locator's visibility.
+type LocatorProvenance struct {
+	RequestedFirst, RequestedLast, DocumentPages                         int
+	RunID, Coverage, Engine, EngineVersion, Model, ModelVersion          string
+	EngineDigest                                                         [32]byte
+	Profile, FilterRevision, TextLayer, TextTransform, GeometryTransform string
+	Visibility, Authenticity                                             string
+	Warnings                                                             []string
 }
 
 // SearchResult reports pages with no extracted text. An empty text layer does
@@ -52,6 +77,7 @@ type SearchResult struct {
 	Pages       []PageText
 	Failures    []PageFailure
 	Complete    bool
+	Run         RunSummary
 }
 
 // PageFailure identifies a physical page that could not be processed.
@@ -156,6 +182,22 @@ var native struct {
 const filterRevision = "selective-render-difference-rect-clip-v6"
 const hiddenBoundary = '\uFFFC'
 const maxDocumentBytes = 256 << 20
+const extractionProfile = "pdfium-visible-text-v1"
+const visibilityWarning = "Visibility uses two raster scales; overlapping, invisible and OCR layers require source review."
+
+func newRunID(source io.Reader) (string, error) {
+	var b [16]byte
+	if _, err := io.ReadFull(source, b[:]); err != nil {
+		return "", fmt.Errorf("run identifier unavailable: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+func knownEngineVersion(digest [32]byte) string {
+	if hex.EncodeToString(digest[:]) == "8ce04d95762c702e1ca4ad22dc32cb3fbc196db80d77dfc9b5682059cb127eaa" {
+		return "161.0.8216.0"
+	}
+	return "unknown"
+}
 
 func readBounded(path string) ([]byte, error) {
 	f, err := os.Open(path)
@@ -581,8 +623,11 @@ func (d *Document) PageInfo(n int) (PageInfo, error) {
 
 // hiddenObjects follows the DOC-01.3 approach: compare candidate groups,
 // subdivide differing groups, then verify all removals together at two scales.
-func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
+func hiddenObjects(ctx context.Context, p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 	hidden := map[uintptr]bool{}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(candidates) == 0 {
 		return hidden, nil
 	}
@@ -605,14 +650,28 @@ func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 	}
 	var probe func([]uintptr) error
 	probe = func(group []uintptr) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(group) == 0 {
 			return nil
 		}
 		if err := set(group, 0); err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			if restore := set(group, 1); restore != nil {
+				return restore
+			}
+			return err
+		}
 		after, err := bitmap(p, 800, 800)
 		restore := set(group, 1)
+		if err == nil && restore == nil {
+			if cancelled := ctx.Err(); cancelled != nil {
+				return cancelled
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -643,15 +702,32 @@ func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 		}
 	}
 	for _, size := range []int{800, 1600} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		before, e := bitmap(p, size, size)
 		if e != nil {
 			return nil, e
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if e = set(group, 0); e != nil {
 			return nil, e
 		}
+		if err := ctx.Err(); err != nil {
+			if restore := set(group, 1); restore != nil {
+				return nil, restore
+			}
+			return nil, err
+		}
 		after, e := bitmap(p, size, size)
 		restore := set(group, 1)
+		if e == nil && restore == nil {
+			if cancelled := ctx.Err(); cancelled != nil {
+				return nil, cancelled
+			}
+		}
 		if e != nil {
 			return nil, e
 		}
@@ -728,8 +804,11 @@ func rectangularClip(obj uintptr) (Region, bool) {
 
 // inspectPage rechecks the current text layer and object visibility. It never
 // searches for a passage; callers can address its filtered characters by index.
-func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
+func inspectPage(ctx context.Context, p uintptr, crop Region) (inspectedPage, error) {
 	var out inspectedPage
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
 	t := native.loadText(p)
 	if t == 0 {
 		return out, errors.New("page text unavailable")
@@ -753,6 +832,11 @@ func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
 	}
 	clips := map[uintptr]Region{}
 	for i := 0; i < n; i++ {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return out, err
+			}
+		}
 		c := character{r: rune(native.getUnicode(t, int32(i))), object: native.textObject(t, int32(i))}
 		c.uncertain = c.r > 32 && (c.object == 0 || !topLevel[c.object])
 		boxOK := native.charBox(t, int32(i), &c.box.Left, &c.box.Right, &c.box.Bottom, &c.box.Top)
@@ -789,7 +873,7 @@ func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
 	if len(candidates) > 500 {
 		return out, errors.New("page exceeds visibility-check object limit")
 	}
-	hidden, err := hiddenObjects(p, candidates)
+	hidden, err := hiddenObjects(ctx, p, candidates)
 	if err != nil {
 		return out, err
 	}
@@ -851,20 +935,57 @@ func selectionGeometry(page inspectedPage, indexes []int) (Region, string, error
 	return r, visibility, nil
 }
 
-func (d *Document) Search(query string) (SearchResult, error) { return d.search(query, 0, 0) }
-
 // SearchPages searches an inclusive one-based physical-page range.
 func (d *Document) SearchPages(query string, first, last int) (SearchResult, error) {
 	if first < 1 || last < first {
 		return SearchResult{}, errors.New("invalid physical page range")
 	}
-	return d.search(query, first, last)
+	return d.search(context.Background(), query, first, last)
 }
 
-func (d *Document) search(query string, from, to int) (SearchResult, error) {
+func (d *Document) Search(query string) (SearchResult, error) {
+	return d.SearchContext(context.Background(), query)
+}
+
+// SearchContext discards all results when cancelled. A native call already in
+// progress and an individual source check finish before cancellation returns.
+func (d *Document) SearchContext(ctx context.Context, query string) (SearchResult, error) {
+	if ctx == nil {
+		return SearchResult{}, errors.New("nil context")
+	}
+	return d.search(ctx, query, 0, 0)
+}
+
+func acquireSearchLock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ctx.Done() == nil {
+		lock.Lock()
+		return nil
+	}
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if lock.TryLock() {
+			if err := ctx.Err(); err != nil {
+				lock.Unlock()
+				return err
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *Document) search(ctx context.Context, query string, from, to int) (SearchResult, error) {
 	searchInvocations.Add(1)
 	var result SearchResult
-	result.Warnings = append(result.Warnings, "Visibility uses two raster scales; overlapping, invisible and OCR layers require source review.")
+	result.Warnings = append(result.Warnings, visibilityWarning)
 	if query == "" {
 		return result, errors.New("empty query")
 	}
@@ -874,12 +995,20 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 	if len([]rune(query)) > 10000 {
 		return result, errors.New("query exceeds character limit")
 	}
-	lock.Lock()
+	if err := acquireSearchLock(ctx); err != nil {
+		return SearchResult{}, err
+	}
 	defer lock.Unlock()
 	if d.closed {
 		return result, errors.New("document closed")
 	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
 	if err := d.checkSource(); err != nil {
+		if cancelled := ctx.Err(); cancelled != nil {
+			return SearchResult{}, cancelled
+		}
 		return result, err
 	}
 	var out []Locator
@@ -890,14 +1019,30 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 		}
 		first, last = from, to
 	}
+	runID, err := newRunID(rand.Reader)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	result.Run = RunSummary{RequestedFirst: first, RequestedLast: last, DocumentPages: int(native.pageCount(d.handle)), ID: runID, Engine: "PDFium", EngineVersion: knownEngineVersion(engineDigest), Model: "none", EngineDigest: engineDigest, Profile: extractionProfile, FilterRevision: filterRevision, TextLayer: "filtered", TextTransform: "exact Unicode; no normalization", GeometryTransform: "PDFium page units; bottom-left origin; effective bounds and rotation recorded"}
+	pageWarnings := map[int][]string{}
 	for page := first; page <= last; page++ {
+		if err := ctx.Err(); err != nil {
+			return SearchResult{}, err
+		}
 		p, e := d.page(page)
 		if e != nil {
+			if err := ctx.Err(); err != nil {
+				return SearchResult{}, err
+			}
 			if errors.Is(e, errPageLoad) {
 				result.Failures = append(result.Failures, PageFailure{page, e.Error()})
 				continue
 			}
 			return SearchResult{}, e
+		}
+		if err := ctx.Err(); err != nil {
+			native.closePage(p)
+			return SearchResult{}, err
 		}
 		info, e := d.pageInfoFromPage(p, page)
 		if e != nil {
@@ -907,11 +1052,16 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 		}
 		crop, rotation := info.Bounds, info.Rotation
 		if info.LabelIssue != "" && info.LabelIssue != "unavailable" {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("Page %d: PDF page label %s.", page, info.LabelIssue))
+			warning := fmt.Sprintf("Page %d: PDF page label %s.", page, info.LabelIssue)
+			result.Warnings = append(result.Warnings, warning)
+			pageWarnings[page] = append(pageWarnings[page], warning)
 		}
-		data, e := inspectPage(p, crop)
+		data, e := inspectPage(ctx, p, crop)
 		if e != nil {
 			native.closePage(p)
+			if err := ctx.Err(); err != nil {
+				return SearchResult{}, err
+			}
 			result.Failures = append(result.Failures, PageFailure{page, e.Error()})
 			continue
 		}
@@ -927,6 +1077,12 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 		pageStart := len(out)
 		var pageErr error
 		for i := 0; i+len(q) <= len(text); i++ {
+			if i%256 == 0 {
+				if err := ctx.Err(); err != nil {
+					native.closePage(p)
+					return SearchResult{}, err
+				}
+			}
 			if string(text[i:i+len(q)]) != query {
 				continue
 			}
@@ -947,7 +1103,16 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 		}
 		result.Pages = append(result.Pages, PageText{Page: page, Info: info, Raw: data.raw, Visible: string(text)})
 	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
 	if err := d.checkSource(); err != nil {
+		if err := ctx.Err(); err != nil {
+			return SearchResult{}, err
+		}
+		return SearchResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return SearchResult{}, err
 	}
 	// Establish deterministic page-coordinate order for repeated passages.
@@ -972,6 +1137,27 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 	}
 	result.Matches = out
 	result.Complete = len(result.Failures) == 0
+	result.Run.Coverage = "complete"
+	if !result.Complete {
+		result.Run.Coverage = "partial"
+		if len(result.Pages) == 0 {
+			result.Run.Coverage = "failed"
+		}
+		result.Warnings = append(result.Warnings, "Search run did not cover every requested page.")
+	}
+	result.Run.Warnings = append([]string(nil), result.Warnings...)
+	for i := range result.Matches {
+		warnings := []string{visibilityWarning}
+		warnings = append(warnings, pageWarnings[result.Matches[i].Page]...)
+		if !result.Complete {
+			warnings = append(warnings, "Search run did not cover every requested page.")
+		}
+		r := result.Run
+		result.Matches[i].Provenance = LocatorProvenance{RequestedFirst: r.RequestedFirst, RequestedLast: r.RequestedLast, DocumentPages: r.DocumentPages, RunID: r.ID, Coverage: r.Coverage, Engine: r.Engine, EngineVersion: r.EngineVersion, Model: r.Model, ModelVersion: r.ModelVersion, EngineDigest: r.EngineDigest, Profile: r.Profile, FilterRevision: r.FilterRevision, TextLayer: r.TextLayer, TextTransform: r.TextTransform, GeometryTransform: r.GeometryTransform, Visibility: result.Matches[i].Visibility, Authenticity: "unverified", Warnings: warnings}
+	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
 	if !result.Complete {
 		if len(result.Pages) == 0 {
 			return result, fmt.Errorf("%w: %d page(s) failed; page %d: %s", ErrAllPagesFailed, len(result.Failures), result.Failures[0].Page, result.Failures[0].Reason)
@@ -981,11 +1167,32 @@ func (d *Document) search(query string, from, to int) (SearchResult, error) {
 	return result, nil
 }
 
+func validateProvenance(loc Locator) error {
+	p := loc.Provenance
+	if p.RequestedFirst == 0 && p.RequestedLast == 0 && p.DocumentPages == 0 && p.RunID == "" && p.Coverage == "" && p.Engine == "" && p.EngineVersion == "" && p.Model == "" && p.ModelVersion == "" && p.EngineDigest == ([32]byte{}) && p.Profile == "" && p.FilterRevision == "" && p.TextLayer == "" && p.TextTransform == "" && p.GeometryTransform == "" && p.Visibility == "" && p.Authenticity == "" && len(p.Warnings) == 0 {
+		return nil
+	}
+	id, err := hex.DecodeString(p.RunID)
+	if err != nil || len(id) != 16 {
+		return errors.New("invalid locator provenance")
+	}
+	if p.RequestedFirst < 1 || p.RequestedFirst > loc.Page || p.RequestedLast < loc.Page || p.RequestedLast > p.DocumentPages {
+		return errors.New("invalid extraction page range")
+	}
+	if (p.Coverage != "complete" && p.Coverage != "partial") || p.Engine != "PDFium" || p.EngineVersion != knownEngineVersion(loc.EngineDigest) || p.Model != "none" || p.ModelVersion != "" || p.EngineDigest != loc.EngineDigest || p.Profile != extractionProfile || p.FilterRevision != loc.FilterRevision || p.TextLayer != "filtered" || p.TextTransform != "exact Unicode; no normalization" || p.GeometryTransform != "PDFium page units; bottom-left origin; effective bounds and rotation recorded" || p.Visibility != loc.Visibility || p.Authenticity != "unverified" || len(p.Warnings) == 0 || p.Warnings[0] != visibilityWarning {
+		return errors.New("inconsistent locator provenance")
+	}
+	return nil
+}
+
 // validateLocator rechecks recorded page character indices without searching
 // for the passage. It verifies correspondence, not selection provenance.
 func (d *Document) validateLocator(loc Locator) error {
 	if loc.Text == "" || loc.Page < 1 || len(loc.CharacterIndices) == 0 || len(loc.CharacterIndices) != len([]rune(loc.Text)) || len(loc.CharacterIndices) > 10000 {
 		return errors.New("invalid saved locator")
+	}
+	if err := validateProvenance(loc); err != nil {
+		return err
 	}
 	lock.Lock()
 	defer lock.Unlock()
@@ -994,6 +1201,9 @@ func (d *Document) validateLocator(loc Locator) error {
 		return err
 	}
 	defer native.closePage(p)
+	if loc.Provenance.RunID != "" && loc.Provenance.DocumentPages != int(native.pageCount(d.handle)) {
+		return errors.New("document page count mismatch")
+	}
 	crop, rotation, err := pageMetadata(p)
 	if err != nil {
 		return err
@@ -1001,7 +1211,7 @@ func (d *Document) validateLocator(loc Locator) error {
 	if crop != loc.CropBox || rotation != loc.Rotation {
 		return errors.New("locator page geometry changed")
 	}
-	data, err := inspectPage(p, crop)
+	data, err := inspectPage(context.Background(), p, crop)
 	if err != nil {
 		return err
 	}

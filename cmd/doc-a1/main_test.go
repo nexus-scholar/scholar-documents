@@ -5,11 +5,93 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestInterruptedPublicationDoesNotPublish(t *testing.T) {
+	if dest := os.Getenv("DOC_A1_INTERRUPT_DEST"); dest != "" {
+		ready := os.Getenv("DOC_A1_INTERRUPT_READY")
+		err := writeNewWithLink(dest, []byte("new output"), func(_, _ string) error {
+			if e := os.WriteFile(ready, []byte("ready"), 0600); e != nil {
+				return e
+			}
+			time.Sleep(30 * time.Second)
+			return nil
+		})
+		t.Fatalf("child unexpectedly returned: %v", err)
+	}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.pdf")
+	old := filepath.Join(dir, "old.json")
+	dest := filepath.Join(dir, "new.json")
+	ready := filepath.Join(dir, "ready")
+	for _, p := range []string{source, old} {
+		if err := os.WriteFile(p, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestInterruptedPublicationDoesNotPublish$")
+	cmd.Env = append(os.Environ(), "DOC_A1_INTERRUPT_DEST="+dest, "DOC_A1_INTERRUPT_READY="+ready)
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	deadline := time.After(10 * time.Second)
+	for {
+		if _, e := os.Stat(ready); e == nil {
+			break
+		}
+		select {
+		case e := <-done:
+			t.Fatalf("child exited before interruption: %v", e)
+		case <-deadline:
+			cmd.Process.Kill()
+			<-done
+			t.Fatal("child did not reach publication")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err = cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if _, err = os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("interrupted output was published: %v", err)
+	}
+	for _, p := range []string{source, old} {
+		b, e := os.ReadFile(p)
+		if e != nil || string(b) != "original" {
+			t.Fatalf("existing input or output changed: %v", e)
+		}
+	}
+}
+
+func TestFailedPublicationCleansTemporaryFile(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "new.json")
+	injected := errors.New("injected link failure")
+	if err := writeNewWithLink(dest, []byte("new"), func(string, string) error { return injected }); !errors.Is(err, injected) {
+		t.Fatalf("publish failure: %v", err)
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("failed publication left final output: %v", err)
+	}
+	left, err := filepath.Glob(filepath.Join(dir, ".doc-a1-*"))
+	if err != nil || len(left) != 0 {
+		t.Fatalf("failed publication left temporary file: %v", err)
+	}
+}
 
 func fixture() []byte {
 	stream := "BT /F1 12 Tf 20 200 Td (repeated evidence) Tj ET\nBT /F1 12 Tf 20 100 Td (repeated evidence) Tj ET\n"
