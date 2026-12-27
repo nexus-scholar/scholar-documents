@@ -4,6 +4,7 @@ package documents
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -380,8 +382,11 @@ func pageMetadata(p uintptr) (Region, int, error) {
 
 // hiddenObjects follows the DOC-01.3 approach: compare candidate groups,
 // subdivide differing groups, then verify all removals together at two scales.
-func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
+func hiddenObjects(ctx context.Context, p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 	hidden := map[uintptr]bool{}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(candidates) == 0 {
 		return hidden, nil
 	}
@@ -404,6 +409,9 @@ func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 	}
 	var probe func([]uintptr) error
 	probe = func(group []uintptr) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(group) == 0 {
 			return nil
 		}
@@ -412,6 +420,11 @@ func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 		}
 		after, err := bitmap(p, 800, 800)
 		restore := set(group, 1)
+		if err == nil && restore == nil {
+			if cancelled := ctx.Err(); cancelled != nil {
+				return cancelled
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -442,6 +455,9 @@ func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 		}
 	}
 	for _, size := range []int{800, 1600} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		before, e := bitmap(p, size, size)
 		if e != nil {
 			return nil, e
@@ -451,6 +467,11 @@ func hiddenObjects(p uintptr, candidates []uintptr) (map[uintptr]bool, error) {
 		}
 		after, e := bitmap(p, size, size)
 		restore := set(group, 1)
+		if e == nil && restore == nil {
+			if cancelled := ctx.Err(); cancelled != nil {
+				return nil, cancelled
+			}
+		}
 		if e != nil {
 			return nil, e
 		}
@@ -474,8 +495,11 @@ type inspectedPage struct {
 
 // inspectPage rechecks the current text layer and object visibility. It never
 // searches for a passage; callers can address its filtered characters by index.
-func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
+func inspectPage(ctx context.Context, p uintptr, crop Region) (inspectedPage, error) {
 	var out inspectedPage
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
 	t := native.loadText(p)
 	if t == 0 {
 		return out, errors.New("page text unavailable")
@@ -488,6 +512,11 @@ func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
 	out.chars = make([]character, 0, n)
 	out.objects = map[uintptr]bool{}
 	for i := 0; i < n; i++ {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return out, err
+			}
+		}
 		c := character{r: rune(native.getUnicode(t, int32(i))), object: native.textObject(t, int32(i))}
 		boxOK := native.charBox(t, int32(i), &c.box.Left, &c.box.Right, &c.box.Bottom, &c.box.Top)
 		if boxOK == 0 && c.object != 0 && c.r > 32 {
@@ -516,7 +545,7 @@ func inspectPage(p uintptr, crop Region) (inspectedPage, error) {
 	if len(candidates) > 500 {
 		return out, errors.New("page exceeds visibility-check object limit")
 	}
-	hidden, err := hiddenObjects(p, candidates)
+	hidden, err := hiddenObjects(ctx, p, candidates)
 	if err != nil {
 		return out, err
 	}
@@ -564,10 +593,47 @@ func selectionGeometry(page inspectedPage, indexes []int) (Region, string, error
 	return r, visibility, nil
 }
 
-func (d *Document) Search(query string) (SearchResult, error) { return d.search(query, 0) }
+func (d *Document) Search(query string) (SearchResult, error) {
+	return d.SearchContext(context.Background(), query)
+}
+
+// SearchContext discards all results when cancelled. A native call already in
+// progress and an individual source check finish before cancellation returns.
+func (d *Document) SearchContext(ctx context.Context, query string) (SearchResult, error) {
+	if ctx == nil {
+		return SearchResult{}, errors.New("nil context")
+	}
+	return d.search(ctx, query, 0)
+}
+
+func acquireSearchLock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ctx.Done() == nil {
+		lock.Lock()
+		return nil
+	}
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if lock.TryLock() {
+			if err := ctx.Err(); err != nil {
+				lock.Unlock()
+				return err
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
 
 // search limits validation to a single physical page when pageOnly is nonzero.
-func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
+func (d *Document) search(ctx context.Context, query string, pageOnly int) (SearchResult, error) {
 	searchInvocations.Add(1)
 	var result SearchResult
 	result.Warnings = append(result.Warnings, "Visibility uses two raster scales; overlapping, invisible and OCR layers require source review.")
@@ -577,12 +643,17 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 	if len([]rune(query)) > 10000 {
 		return result, errors.New("query exceeds character limit")
 	}
-	lock.Lock()
+	if err := acquireSearchLock(ctx); err != nil {
+		return SearchResult{}, err
+	}
 	defer lock.Unlock()
 	if d.closed {
 		return result, errors.New("document closed")
 	}
 	if err := d.checkSource(); err != nil {
+		if cancelled := ctx.Err(); cancelled != nil {
+			return SearchResult{}, cancelled
+		}
 		return result, err
 	}
 	var out []Locator
@@ -594,18 +665,34 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 		first, last = pageOnly, pageOnly
 	}
 	for page := first; page <= last; page++ {
+		if err := ctx.Err(); err != nil {
+			return SearchResult{}, err
+		}
 		p, e := d.page(page)
 		if e != nil {
+			if err := ctx.Err(); err != nil {
+				return SearchResult{}, err
+			}
 			return result, e
+		}
+		if err := ctx.Err(); err != nil {
+			native.closePage(p)
+			return SearchResult{}, err
 		}
 		crop, rotation, e := pageMetadata(p)
 		if e != nil {
 			native.closePage(p)
+			if err := ctx.Err(); err != nil {
+				return SearchResult{}, err
+			}
 			return result, e
 		}
-		data, e := inspectPage(p, crop)
+		data, e := inspectPage(ctx, p, crop)
 		if e != nil {
 			native.closePage(p)
+			if err := ctx.Err(); err != nil {
+				return SearchResult{}, err
+			}
 			return result, e
 		}
 		if len(data.chars) == 0 {
@@ -616,6 +703,12 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 		q := []rune(query)
 		occ := 0
 		for i := 0; i+len(q) <= len(text); i++ {
+			if i%256 == 0 {
+				if err := ctx.Err(); err != nil {
+					native.closePage(p)
+					return SearchResult{}, err
+				}
+			}
 			if string(text[i:i+len(q)]) != query {
 				continue
 			}
@@ -624,6 +717,9 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 			r, visibility, err := selectionGeometry(data, chosen)
 			if err != nil {
 				native.closePage(p)
+				if cancelled := ctx.Err(); cancelled != nil {
+					return SearchResult{}, cancelled
+				}
 				return result, err
 			}
 			out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, HistoricalOrdinal: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility, CharacterIndices: chosen, ContextBefore: string(text[max(0, i-16):i]), ContextAfter: string(text[i+len(q) : min(len(text), i+len(q)+16)])})
@@ -631,7 +727,13 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 		native.closePage(p)
 	}
 	if err := d.checkSource(); err != nil {
+		if cancelled := ctx.Err(); cancelled != nil {
+			return SearchResult{}, cancelled
+		}
 		return result, err
+	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
 	}
 	// Establish deterministic page-coordinate order for repeated passages.
 	// This is geometric ordering, not a claim about semantic reading order.
@@ -654,6 +756,9 @@ func (d *Document) search(query string, pageOnly int) (SearchResult, error) {
 		out[i].HistoricalOrdinal = occ
 	}
 	result.Matches = out
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
 	return result, nil
 }
 
@@ -677,7 +782,7 @@ func (d *Document) validateLocator(loc Locator) error {
 	if crop != loc.CropBox || rotation != loc.Rotation {
 		return errors.New("locator page geometry changed")
 	}
-	data, err := inspectPage(p, crop)
+	data, err := inspectPage(context.Background(), p, crop)
 	if err != nil {
 		return err
 	}
