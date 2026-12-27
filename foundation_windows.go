@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -157,7 +158,14 @@ func initialize() error {
 	}
 	path := os.Getenv("SCHOLAR_PDFIUM_DLL")
 	if path == "" {
-		return errors.New("PDFium unavailable: SCHOLAR_PDFIUM_DLL is unset")
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("PDFium unavailable: %w", err)
+		}
+		path = filepath.Join(filepath.Dir(exe), "pdfium.dll")
+	}
+	if !filepath.IsAbs(path) {
+		return errors.New("PDFium unavailable: library path must be absolute")
 	}
 	engineBytes, err := os.ReadFile(path)
 	if err != nil {
