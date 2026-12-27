@@ -27,6 +27,40 @@ func TestCoverageDiagnostics(t *testing.T) {
 	}
 }
 
+func TestVisualCommandsFreshProcess(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	if os.Getenv("DOC_VISUAL_CHILD") == "1" {
+		if err := run(os.Args[len(os.Args)-5:]); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "input.pdf")
+	loc := filepath.Join(dir, "region.json")
+	output := filepath.Join(dir, "render.png")
+	if err := os.WriteFile(pdf, fixture(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"doc-a1", "mark", pdf, "1", "40", "100", "100", "150", loc}); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestVisualCommandsFreshProcess$", "--", "doc-a1", "reopen-region", pdf, loc, output)
+	cmd.Env = append(os.Environ(), "DOC_VISUAL_CHILD=1")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fresh process: %v %s", err, b)
+	}
+	if _, err := os.Stat(output); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInterruptedPublicationDoesNotPublish(t *testing.T) {
 	if dest := os.Getenv("DOC_A1_INTERRUPT_DEST"); dest != "" {
 		ready := os.Getenv("DOC_A1_INTERRUPT_READY")
