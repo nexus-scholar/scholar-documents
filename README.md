@@ -2,7 +2,7 @@
 
 Scholar Documents helps researchers return to the page behind a quotation. Search a local scientific PDF, save the exact passage and reopen the highlighted region to check the source.
 
-**v0.1.0 development baseline** · Windows x64 · Go library and command-line example
+**v0.2.0 development preview** · Windows x64 · Go library and command-line example
 
 This source release is for developers evaluating the PDF workflow. It requires a separately supplied PDFium DLL. A graphical reader, installer and bundled runtime are outside this release.
 
@@ -22,4 +22,4 @@ A matching locator links text to a PDF. It cannot prove who selected the passage
 
 Use Go 1.27.5 and the Windows x64 PDFium build identified in the [example](cmd/doc-a1/README.md). Search is exact and case-sensitive. The library exposes raw and filtered text, physical page numbers, saved locations and page-level errors.
 
-See the [v0.1.0 release notes](https://github.com/nexus-scholar/scholar-documents/releases/tag/v0.1.0) for the evaluation scope and known limitations.
+See the [release notes](https://github.com/nexus-scholar/scholar-documents/releases) for the evaluation scope and known limitations.
