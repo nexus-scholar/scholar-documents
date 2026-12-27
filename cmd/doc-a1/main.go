@@ -9,11 +9,18 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 
 	documents "github.com/nexus-scholar/scholar-documents"
 )
+
+func writeCoverage(w io.Writer, result documents.SearchResult) {
+	for _, failure := range result.Failures {
+		fmt.Fprintf(w, "Page %d: %s\n", failure.Page, failure.Reason)
+	}
+}
 
 // writeNew refuses all existing paths, including the source and hard links.
 func writeNew(path string, data []byte) error {
@@ -54,6 +61,7 @@ func run(args []string) error {
 		}
 		defer doc.Close()
 		result, err := doc.Search(args[3])
+		writeCoverage(os.Stderr, result)
 		if err != nil {
 			return err
 		}
