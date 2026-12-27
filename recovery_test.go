@@ -247,9 +247,12 @@ func TestVisibilityCandidateBoundary(t *testing.T) {
 				if err != nil || !r.Complete || len(r.Failures) != 0 || len(r.Matches) != 1 || r.Matches[0].Page != 3 {
 					t.Fatalf("visible control: %+v %v", r, err)
 				}
-				hidden, e := doc.SearchPages("xxx", 3, 3)
-				if e != nil || !hidden.Complete || len(hidden.Matches) != 0 {
+				hidden, e := doc.SearchPages("x", 3, 3)
+				if e != nil || !hidden.Complete || len(hidden.Pages) != 1 || hidden.Pages[0].Page != 3 || len(hidden.Matches) != 0 {
 					t.Fatalf("hidden text: %+v %v", hidden, e)
+				}
+				if got, want := strings.Count(hidden.Pages[0].Raw, "x"), tc.objects*tc.glyphs; got != want {
+					t.Fatalf("raw hidden glyph count: got %d, want %d", got, want)
 				}
 			}
 		})
