@@ -1,4 +1,4 @@
-# DOC-A1 local demonstration
+# Search and reopen a PDF passage on Windows
 
 This Windows-only prototype requires a compatible native PDFium DLL. A built executable looks for `pdfium.dll` in its own directory. For development, `SCHOLAR_PDFIUM_DLL` can instead specify an absolute DLL path. Relative overrides are rejected. The tests have been exercised with the Windows x64 PDFium 161.0.8216.0 binary from pypdfium2 5.16.1. The binary is not included in this repository. Its SHA-256 is `8ce04d95762c702e1ca4ad22dc32cb3fbc196db80d77dfc9b5682059cb127eaa`. Provisioning and redistribution require separate review.
 
@@ -10,7 +10,7 @@ The executable and DLL have been exercised in an isolated local directory with a
 
 Search uses exact, case-sensitive text and reports pages without extracted text as uncertain. Occurrences are ordered by physical page, descending PDF-coordinate bottom and ascending left coordinate. This geometric ordering is not semantic reading order. Candidate objects include clipped, unpainted and off-page text. The filter disables candidate groups and compares rendered pages, followed by a combined check at two raster scales. For top-level fill-only text objects with a single supported axis-aligned rectangular clip, characters whose bounding boxes lie fully outside the clip are omitted from filtered search. The character-level rule does not apply to stroked text, curved or compound clips or nested form objects. A reserved U+FFFC boundary separates omitted text from surrounding text, so a match cannot be constructed across a hidden span; queries containing that character are unsupported. Page-specific warnings identify omissions and preserve the raw text for review, including possible OCR layers.
 
-The filter follows the DOC-01.3 approach, though candidate selection and fixed raster dimensions differ. Matches involving candidate objects are marked `uncertain`, including partially clipped text. Other matches are `not-verified`. Neither label asserts scientific accuracy. Overlapping text, image-based OCR, unusual clipping and scientific glyph mappings require review against the rendered source.
+Matches involving candidate objects are marked `uncertain`, including partially clipped text. Other matches are `not-verified`. Neither label asserts scientific accuracy. Overlapping text, image-based OCR, unusual clipping and scientific glyph mappings require review against the rendered source.
 
 Reopening checks the source hash, page, engine, profile, selected character indices, exact text, surrounding context, geometry and visibility without searching for the passage again. It still inspects the saved page's text layer and candidate objects to repeat the visibility check. `CropBox` stores PDFium's effective visible bounds, which intersect the inherited media and crop boxes. `HistoricalOrdinal` is optional display metadata and is not verified on reopen. The saved character indices and geometry identify the occurrence.
 
