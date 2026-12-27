@@ -128,3 +128,28 @@ func TestCancellationAfterTemporaryObjectDisableRestoresState(t *testing.T) {
 		t.Fatalf("search after cancellation: %v", err)
 	}
 }
+
+func TestCancellationDuringCombinedBaselineStopsRendering(t *testing.T) {
+	_, doc := cancellationFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	original := native.renderBitmap
+	defer func() { native.renderBitmap = original }()
+	calls := 0
+	native.renderBitmap = func(bitmap, page uintptr, x, y, w, h, rotate, flags int32) {
+		original(bitmap, page, x, y, w, h, rotate, flags)
+		calls++
+		if calls == 3 {
+			cancel()
+		}
+	}
+	r, err := doc.SearchContext(ctx, "stable result")
+	native.renderBitmap = original
+	if !errors.Is(err, context.Canceled) || len(r.Pages) != 0 || len(r.Matches) != 0 || calls != 3 {
+		t.Fatalf("cancelled combined baseline: results=%+v err=%v renders=%d", r, err, calls)
+	}
+	result, err := doc.Search("stable result 42.75 mg")
+	if err != nil || len(result.Matches) != 2 {
+		t.Fatalf("search after cancellation: %v", err)
+	}
+}

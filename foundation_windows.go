@@ -418,6 +418,12 @@ func hiddenObjects(ctx context.Context, p uintptr, candidates []uintptr) (map[ui
 		if err := set(group, 0); err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			if restore := set(group, 1); restore != nil {
+				return restore
+			}
+			return err
+		}
 		after, err := bitmap(p, 800, 800)
 		restore := set(group, 1)
 		if err == nil && restore == nil {
@@ -462,8 +468,17 @@ func hiddenObjects(ctx context.Context, p uintptr, candidates []uintptr) (map[ui
 		if e != nil {
 			return nil, e
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if e = set(group, 0); e != nil {
 			return nil, e
+		}
+		if err := ctx.Err(); err != nil {
+			if restore := set(group, 1); restore != nil {
+				return nil, restore
+			}
+			return nil, err
 		}
 		after, e := bitmap(p, size, size)
 		restore := set(group, 1)
@@ -650,6 +665,9 @@ func (d *Document) search(ctx context.Context, query string, pageOnly int) (Sear
 	if d.closed {
 		return result, errors.New("document closed")
 	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
 	if err := d.checkSource(); err != nil {
 		if cancelled := ctx.Err(); cancelled != nil {
 			return SearchResult{}, cancelled
@@ -725,6 +743,9 @@ func (d *Document) search(ctx context.Context, query string, pageOnly int) (Sear
 			out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, HistoricalOrdinal: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility, CharacterIndices: chosen, ContextBefore: string(text[max(0, i-16):i]), ContextAfter: string(text[i+len(q) : min(len(text), i+len(q)+16)])})
 		}
 		native.closePage(p)
+	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
 	}
 	if err := d.checkSource(); err != nil {
 		if cancelled := ctx.Err(); cancelled != nil {
