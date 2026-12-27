@@ -25,7 +25,7 @@ jobs:
       - name: Formatting
         shell: pwsh
         run: |
-          $files = gofmt -l foundation_test.go foundation_windows.go recovery_test.go cmd/doc-a1/main.go cmd/doc-a1/main_test.go
+          $files = gofmt -l foundation_test.go foundation_windows.go recovery_test.go page_metadata_test.go cmd/doc-a1/main.go cmd/doc-a1/main_test.go
           if ($files) { $files; throw 'Go files need formatting' }
       - name: Test and vet
         shell: pwsh
