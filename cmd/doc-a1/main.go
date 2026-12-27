@@ -17,6 +17,11 @@ import (
 
 // writeNew refuses all existing paths, including the source and hard links.
 func writeNew(path string, data []byte) error {
+	return writeNewWithLink(path, data, os.Link)
+}
+
+// writeNewWithLink keeps the final name absent until all output bytes are synced.
+func writeNewWithLink(path string, data []byte, link func(string, string) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".doc-a1-*")
 	if err != nil {
 		return err
@@ -34,7 +39,7 @@ func writeNew(path string, data []byte) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Link(tmp, path)
+	return link(tmp, path)
 }
 
 func run(args []string) error {

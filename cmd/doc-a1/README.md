@@ -22,4 +22,6 @@ Each search records a local run identifier, coverage of the requested inclusive 
 
 Missing inputs use the standard file-not-found error. `ErrPasswordRequired`, `ErrUnsupported`, `ErrDamaged`, `ErrResourceLimit` and `ErrEngineUnavailable` distinguish the tested input states. The example does not prompt for passwords.
 
+The Go API's `SearchContext` accepts cancellation and discards results when cancellation is observed. It checks cancellation while waiting for the engine and between page and visibility operations. An in-progress native PDFium call or source verification must finish before cancellation can return. The command's output publication keeps the final path absent until a fully written temporary file is linked. A forced process termination before publication can leave that temporary file behind; automatic recovery and cleanup are not implemented.
+
 Source checks during processing compare the complete file byte-for-byte with the pinned input snapshot. Opening and reopening retain SHA-256 document identity. The source is not locked: as with the previous streamed-hash checks, a modification and restoration entirely between checks cannot be observed. Each page check still reads the complete file, so large multi-page documents can incur substantial I/O.
