@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -79,6 +80,30 @@ func TestVisualEvidenceOnImagePage(t *testing.T) {
 	changedPage.Page = 2
 	if _, err = d.RenderRegionAtWidth(changedPage, 800); err != nil {
 		t.Fatalf("same-geometry page is a valid editable record: %v", err)
+	}
+}
+
+func TestVisualRegionTooSmallAtResolution(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	p := filepath.Join(t.TempDir(), "input.pdf")
+	if err := os.WriteFile(p, fixturePDF(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	loc, err := d.MarkRegion(1, Region{40, 140, 40.01, 150})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{800, 2400} {
+		if _, err = d.RenderRegionAtWidth(loc, width); err == nil || !strings.Contains(err.Error(), "too small at this render resolution") {
+			t.Fatalf("width %d: %v", width, err)
+		}
 	}
 }
 

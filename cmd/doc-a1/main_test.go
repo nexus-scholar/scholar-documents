@@ -5,17 +5,127 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	documents "github.com/nexus-scholar/scholar-documents"
 )
+
+func TestReopenRegionRejectsTextAndIncompleteLocators(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "in.pdf")
+	visual := filepath.Join(dir, "visual.json")
+	textLoc := filepath.Join(dir, "text.json")
+	if err := os.WriteFile(pdf, fixture(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"doc-a1", "mark", pdf, "1", "40", "100", "100", "150", visual}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"doc-a1", "select", pdf, "repeated evidence", textLoc}); err != nil {
+		t.Fatal(err)
+	}
+	bytesVisual, err := os.ReadFile(visual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bytesText, err := os.ReadFile(textLoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var base map[string]any
+	if err = json.Unmarshal(bytesVisual, &base); err != nil {
+		t.Fatal(err)
+	}
+	var text map[string]any
+	if err = json.Unmarshal(bytesText, &text); err != nil {
+		t.Fatal(err)
+	}
+	text["Text"] = "tampered"
+	cases := map[string]map[string]any{"text locator": text}
+	var disguised map[string]any
+	if err = json.Unmarshal(bytesText, &disguised); err != nil {
+		t.Fatal(err)
+	}
+	disguised["Schema"] = base["Schema"]
+	disguised["Text"] = "tampered"
+	cases["text locator with visual schema"] = disguised
+	for _, field := range []string{"Rotation", "Region", "CropBox", "Schema"} {
+		var m map[string]any
+		json.Unmarshal(bytesVisual, &m)
+		delete(m, field)
+		cases["missing "+field] = m
+		m = nil
+		json.Unmarshal(bytesVisual, &m)
+		m[field] = nil
+		cases["null "+field] = m
+	}
+	for _, container := range []string{"Region", "CropBox"} {
+		for _, field := range []string{"Left", "Bottom", "Right", "Top"} {
+			var m map[string]any
+			json.Unmarshal(bytesVisual, &m)
+			delete(m[container].(map[string]any), field)
+			cases["missing "+container+" coordinate "+field] = m
+			m = nil
+			json.Unmarshal(bytesVisual, &m)
+			m[container].(map[string]any)[field] = nil
+			cases["null "+container+" coordinate "+field] = m
+		}
+	}
+	for name, m := range cases {
+		t.Run(name, func(t *testing.T) {
+			b, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := filepath.Join(t.TempDir(), "bad.json")
+			out := filepath.Join(t.TempDir(), "out.png")
+			if err = os.WriteFile(input, b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err = run([]string{"doc-a1", "reopen-region", pdf, input, out}); err == nil {
+				t.Fatal("accepted invalid locator")
+			}
+			if _, err = os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("published invalid output: %v", err)
+			}
+		})
+	}
+}
+
+func TestReopenRegionReportsTooSmallWithoutPublishing(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "fixture.pdf")
+	loc := filepath.Join(dir, "region.json")
+	out := filepath.Join(dir, "highlight.png")
+	if err := os.WriteFile(pdf, fixture(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"doc-a1", "mark", pdf, "1", "40", "140", "40.01", "150", loc}); err != nil {
+		t.Fatal(err)
+	}
+	err := run([]string{"doc-a1", "reopen-region", pdf, loc, out})
+	if err == nil || !strings.Contains(err.Error(), "too small at this render resolution") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, err = os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("published output: %v", err)
+	}
+}
 
 func TestCoverageDiagnostics(t *testing.T) {
 	var out bytes.Buffer
