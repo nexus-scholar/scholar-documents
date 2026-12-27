@@ -1,0 +1,245 @@
+//go:build windows
+
+package documents
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// SearchPages searches an inclusive one-based physical-page range.
+func (d *Document) SearchPages(query string, first, last int) (SearchResult, error) {
+	if first < 1 || last < first {
+		return SearchResult{}, errors.New("invalid physical page range")
+	}
+	return d.search(context.Background(), query, first, last)
+}
+
+func (d *Document) Search(query string) (SearchResult, error) {
+	return d.SearchContext(context.Background(), query)
+}
+
+// SearchContext discards all results when cancelled. A native call already in
+// progress and an individual source check finish before cancellation returns.
+func (d *Document) SearchContext(ctx context.Context, query string) (SearchResult, error) {
+	if ctx == nil {
+		return SearchResult{}, errors.New("nil context")
+	}
+	return d.search(ctx, query, 0, 0)
+}
+
+func acquireSearchLock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ctx.Done() == nil {
+		lock.Lock()
+		return nil
+	}
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if lock.TryLock() {
+			if err := ctx.Err(); err != nil {
+				lock.Unlock()
+				return err
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *Document) search(ctx context.Context, query string, from, to int) (SearchResult, error) {
+	searchInvocations.Add(1)
+	var result SearchResult
+	result.Warnings = append(result.Warnings, visibilityWarning)
+	if query == "" {
+		return result, errors.New("empty query")
+	}
+	if strings.ContainsRune(query, hiddenBoundary) {
+		return result, errors.New("query contains reserved hidden-content boundary")
+	}
+	if len([]rune(query)) > 10000 {
+		return result, errors.New("query exceeds character limit")
+	}
+	if err := acquireSearchLock(ctx); err != nil {
+		return SearchResult{}, err
+	}
+	defer lock.Unlock()
+	if d.closed {
+		return result, errors.New("document closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
+	if err := d.checkSource(); err != nil {
+		if cancelled := ctx.Err(); cancelled != nil {
+			return SearchResult{}, cancelled
+		}
+		return result, err
+	}
+	var out []Locator
+	first, last := 1, int(native.pageCount(d.handle))
+	if from != 0 {
+		if from < 1 || to < from || to > last {
+			return SearchResult{}, errors.New("invalid physical page range")
+		}
+		first, last = from, to
+	}
+	runID, err := newRunID(rand.Reader)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	result.Run = RunSummary{RequestedFirst: first, RequestedLast: last, DocumentPages: int(native.pageCount(d.handle)), ID: runID, Engine: "PDFium", EngineVersion: knownEngineVersion(engineDigest), Model: "none", EngineDigest: engineDigest, Profile: extractionProfile, FilterRevision: filterRevision, TextLayer: "filtered", TextTransform: "exact Unicode; no normalization", GeometryTransform: "PDFium page units; bottom-left origin; effective bounds and rotation recorded"}
+	pageWarnings := map[int][]string{}
+	for page := first; page <= last; page++ {
+		if err := ctx.Err(); err != nil {
+			return SearchResult{}, err
+		}
+		p, e := d.page(page)
+		if e != nil {
+			if err := ctx.Err(); err != nil {
+				return SearchResult{}, err
+			}
+			if errors.Is(e, errPageLoad) {
+				result.Failures = append(result.Failures, PageFailure{page, e.Error()})
+				continue
+			}
+			return SearchResult{}, e
+		}
+		if err := ctx.Err(); err != nil {
+			native.closePage(p)
+			return SearchResult{}, err
+		}
+		info, e := d.pageInfoFromPage(p, page)
+		if e != nil {
+			native.closePage(p)
+			result.Failures = append(result.Failures, PageFailure{page, e.Error()})
+			continue
+		}
+		crop, rotation := info.Bounds, info.Rotation
+		if info.LabelIssue != "" && info.LabelIssue != "unavailable" {
+			warning := fmt.Sprintf("Page %d: PDF page label %s.", page, info.LabelIssue)
+			result.Warnings = append(result.Warnings, warning)
+			pageWarnings[page] = append(pageWarnings[page], warning)
+		}
+		data, e := inspectPage(ctx, p, crop)
+		if e != nil {
+			native.closePage(p)
+			if err := ctx.Err(); err != nil {
+				return SearchResult{}, err
+			}
+			result.Failures = append(result.Failures, PageFailure{page, e.Error()})
+			continue
+		}
+		if len(data.chars) == 0 {
+			result.NoTextPages = append(result.NoTextPages, page)
+		}
+		if data.omitted > 0 {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Page %d: %d characters omitted from filtered text; raw text may include hidden or OCR layers.", page, data.omitted))
+		}
+		text, indexes := data.text, data.indexes
+		q := []rune(query)
+		occ := 0
+		pageStart := len(out)
+		var pageErr error
+		for i := 0; i+len(q) <= len(text); i++ {
+			if i%256 == 0 {
+				if err := ctx.Err(); err != nil {
+					native.closePage(p)
+					return SearchResult{}, err
+				}
+			}
+			if string(text[i:i+len(q)]) != query {
+				continue
+			}
+			occ++
+			chosen := append([]int(nil), indexes[i:i+len(q)]...)
+			r, visibility, err := selectionGeometry(data, chosen)
+			if err != nil {
+				pageErr = err
+				break
+			}
+			out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, HistoricalOrdinal: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility, CharacterIndices: chosen, ContextBefore: string(text[max(0, i-16):i]), ContextAfter: string(text[i+len(q) : min(len(text), i+len(q)+16)])})
+		}
+		native.closePage(p)
+		if pageErr != nil {
+			out = out[:pageStart]
+			result.Failures = append(result.Failures, PageFailure{page, pageErr.Error()})
+			continue
+		}
+		result.Pages = append(result.Pages, PageText{Page: page, Info: info, Raw: data.raw, Visible: string(text)})
+	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
+	if err := d.checkSource(); err != nil {
+		if err := ctx.Err(); err != nil {
+			return SearchResult{}, err
+		}
+		return SearchResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
+	// Establish deterministic page-coordinate order for repeated passages.
+	// This is geometric ordering, not a claim about semantic reading order.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Page != out[j].Page {
+			return out[i].Page < out[j].Page
+		}
+		if out[i].Region.Bottom != out[j].Region.Bottom {
+			return out[i].Region.Bottom > out[j].Region.Bottom
+		}
+		return out[i].Region.Left < out[j].Region.Left
+	})
+	page, occ := 0, 0
+	for i := range out {
+		if out[i].Page != page {
+			page = out[i].Page
+			occ = 0
+		}
+		occ++
+		out[i].HistoricalOrdinal = occ
+	}
+	result.Matches = out
+	result.Complete = len(result.Failures) == 0
+	result.Run.Coverage = "complete"
+	if !result.Complete {
+		result.Run.Coverage = "partial"
+		if len(result.Pages) == 0 {
+			result.Run.Coverage = "failed"
+		}
+		result.Warnings = append(result.Warnings, "Search run did not cover every requested page.")
+	}
+	result.Run.Warnings = append([]string(nil), result.Warnings...)
+	for i := range result.Matches {
+		warnings := []string{visibilityWarning}
+		warnings = append(warnings, pageWarnings[result.Matches[i].Page]...)
+		if !result.Complete {
+			warnings = append(warnings, "Search run did not cover every requested page.")
+		}
+		r := result.Run
+		result.Matches[i].Provenance = LocatorProvenance{RequestedFirst: r.RequestedFirst, RequestedLast: r.RequestedLast, DocumentPages: r.DocumentPages, RunID: r.ID, Coverage: r.Coverage, Engine: r.Engine, EngineVersion: r.EngineVersion, Model: r.Model, ModelVersion: r.ModelVersion, EngineDigest: r.EngineDigest, Profile: r.Profile, FilterRevision: r.FilterRevision, TextLayer: r.TextLayer, TextTransform: r.TextTransform, GeometryTransform: r.GeometryTransform, Visibility: result.Matches[i].Visibility, Authenticity: "unverified", Warnings: warnings}
+	}
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
+	if !result.Complete {
+		if len(result.Pages) == 0 {
+			return result, fmt.Errorf("%w: %d page(s) failed; page %d: %s", ErrAllPagesFailed, len(result.Failures), result.Failures[0].Page, result.Failures[0].Reason)
+		}
+		return result, fmt.Errorf("%w: %d page(s) failed; page %d: %s", ErrPartial, len(result.Failures), result.Failures[0].Page, result.Failures[0].Reason)
+	}
+	return result, nil
+}
