@@ -16,21 +16,8 @@ The Go library also supports page ranges, cancellation and partial results. Insp
 
 A matching locator links text to a PDF. It cannot prove who selected the passage or whether a researcher verified the claim. Keep locator files and rendered pages private.
 
-## Direction
+## Requirements and limits
 
-The initial focus is an offline PDF foundation for Windows. The accepted plan uses a Go core and native PDFium. An optional, separately bundled PyMuPDF Layout add-on is planned for advanced layout analysis. Later work may explore scientific document structure and researcher-assisted evidence review.
+Use Go 1.27.5 and the Windows x64 PDFium build identified in the [example](cmd/doc-a1/README.md). Search is exact and case-sensitive. The library exposes raw and filtered text, physical page numbers, saved locations and page-level errors.
 
-Scholar Documents is intended to work alongside Nexus Scholar, Scholar Corpus and Scholar Discovery. Their integration boundaries remain a subject of design and review.
-
-## Project documents
-
-The specifications describe intended behavior and decisions. They do not imply that later milestones are implemented.
-
-- [Product vision and roadmap](docs/FRD-0001-product-vision.md)
-- [Local PDF workflow](docs/FRD-0002-local-pdf-workflow.md)
-- [Scientific document structure](docs/FRD-0003-scientific-structure.md)
-- [Evidence and researcher verification](docs/FRD-0004-evidence-verification.md)
-- [PDF foundation decision](docs/IDR-0001-pdf-foundation.md)
-- [First development milestone](docs/DOC-A1-pdf-foundation.md)
-
-Contributors can find the development and review workflow in [AGENTS.md](AGENTS.md).
+See the [v0.1.0 release notes](https://github.com/nexus-scholar/scholar-documents/releases/tag/v0.1.0) for the evaluation scope and known limitations.
