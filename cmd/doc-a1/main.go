@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	documents "github.com/nexus-scholar/scholar-documents"
 )
@@ -50,10 +51,69 @@ func writeNewWithLink(path string, data []byte, link func(string, string) error)
 }
 
 func run(args []string) error {
+	width := 800
+	if len(args) == 6 && args[1] == "reopen-region" {
+		var err error
+		width, err = strconv.Atoi(args[5])
+		if err != nil {
+			return err
+		}
+		args = args[:5]
+	}
+	if len(args) == 9 && args[1] == "mark" {
+		page, err := strconv.Atoi(args[3])
+		if err != nil {
+			return err
+		}
+		var v [4]float64
+		for i := range v {
+			v[i], err = strconv.ParseFloat(args[4+i], 64)
+			if err != nil {
+				return err
+			}
+		}
+		doc, err := documents.Open(args[2])
+		if err != nil {
+			return err
+		}
+		defer doc.Close()
+		loc, err := doc.MarkRegion(page, documents.Region{Left: v[0], Bottom: v[1], Right: v[2], Top: v[3]})
+		if err != nil {
+			return err
+		}
+		b, err := json.MarshalIndent(loc, "", "  ")
+		if err != nil {
+			return err
+		}
+		return writeNew(args[8], b)
+	}
 	if len(args) != 5 {
-		return errors.New("usage: doc-a1 select <pdf> <literal phrase> <locator.json> | doc-a1 reopen <pdf> <locator.json> <highlight.png>")
+		return errors.New("usage: doc-a1 select <pdf> <literal phrase> <locator.json> | reopen <pdf> <locator.json> <highlight.png> | mark <pdf> <page> <left> <bottom> <right> <top> <region.json> | reopen-region <pdf> <region.json> <highlight.png> [width]")
 	}
 	switch args[1] {
+	case "reopen-region":
+		b, err := os.ReadFile(args[3])
+		if err != nil {
+			return err
+		}
+		var loc documents.VisualLocator
+		if err := json.Unmarshal(b, &loc); err != nil {
+			return err
+		}
+		doc, err := documents.Open(args[2])
+		if err != nil {
+			return err
+		}
+		defer doc.Close()
+		im, err := doc.RenderRegionAtWidth(loc, width)
+		if err != nil {
+			return err
+		}
+		var output bytes.Buffer
+		if err := png.Encode(&output, im); err != nil {
+			return err
+		}
+		return writeNew(args[4], output.Bytes())
 	case "select":
 		doc, err := documents.Open(args[2])
 		if err != nil {
