@@ -427,12 +427,17 @@ func locateRuledGrid(pixels []byte, w, h int) ([]int, []int) {
 				return nil, nil
 			}
 			x := gridAxis(cols, top.start, top.end, top.at, left.end)
-			if len(x) == 0 || len(x) > 16 {
+			if len(x) == 0 {
 				continue
 			}
 			y := gridAxis(rows, top.at, left.end, top.start, top.end)
-			if len(y) == 0 || len(y) > 32 {
+			if len(y) == 0 {
 				continue
+			}
+			// An oversized grid still competes with any smaller suggestion.
+			// Require both axes before treating it as a complete grid.
+			if len(x) > 16 || len(y) > 32 {
+				return nil, nil
 			}
 			if xs != nil && (!slices.Equal(xs, x) || !slices.Equal(ys, y)) {
 				return nil, nil

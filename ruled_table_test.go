@@ -239,6 +239,7 @@ func TestRuledGridUnsupportedInterior(t *testing.T) {
 	for _, tc := range []struct{ name, value, overlay string }{
 		{"divider", "-12.5 mg", "0.5 w 210 150 m 210 170 l S"},
 		{"decimal", "-12.5 mg", "1 g 179.5 169 2.5 3 re f"},
+		{"unit prefix", "-12.5 mg", "1 g 190 169 9 12 re f"},
 		{"partial plus", "+12.5 mg", "1 g 167 173.5 2 2 re f"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -337,6 +338,75 @@ func TestRuledGridLocalizesSeparateRules(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertVisualBox(t, im, image.Rect(80*w/260, 140*w/260, 155*w/260, 160*w/260))
+			}
+		})
+	}
+}
+
+func TestRuledGridOversizedCompetitor(t *testing.T) {
+	const first = "q 0.5 w 25 100 150 60 re 100 100 m 100 160 l 25 120 m 175 120 l 25 140 m 175 140 l S Q\nBT /F1 9 Tf 110 128 Td (-3.5 mg) Tj ET\n"
+	for _, tc := range []struct{ cols, rows int }{{15, 3}, {16, 3}, {3, 31}, {3, 32}, {16, 1}} {
+		t.Run(fmt.Sprintf("%dx%d", tc.cols, tc.rows), func(t *testing.T) {
+			var second strings.Builder
+			second.WriteString("q 0.5 w 25 190 240 60 re ")
+			for j := 1; j < tc.rows; j++ {
+				y := 190 + float64(60*j)/float64(tc.rows)
+				fmt.Fprintf(&second, "25 %.3f m 265 %.3f l ", y, y)
+			}
+			for j := 1; j < tc.cols; j++ {
+				x := 25 + j*240/tc.cols
+				fmt.Fprintf(&second, "%d 190 m %d 250 l ", x, x)
+			}
+			second.WriteString("S Q\nBT /F1 9 Tf 28 197 Td (5) Tj ET\n")
+			b := fixturePDFWithStream(false, "20 20 280 280", first+second.String())
+			d := openClipFixture(t, []byte(strings.ReplaceAll(string(b), "/Rotate 90", "/Rotate 0 ")))
+			got, err := d.SuggestRuledTable(context.Background(), 3)
+			if tc.rows == 1 {
+				// The extra strokes only form a single row, not a competing grid.
+				if err != nil || len(got.Cells) != 6 || got.Cells[3].Text != "-3.5 mg" {
+					t.Fatalf("one-axis competitor blocked valid table: %v %s", err, got.Reason)
+				}
+				return
+			}
+			if err != nil || len(got.Cells) != 0 || got.Reason != "no unique complete ruled grid" {
+				t.Fatalf("second grid ignored: %d cells, reason %q, err %v", len(got.Cells), got.Reason, err)
+			}
+		})
+	}
+}
+
+func TestRuledGridSmallSignedCells(t *testing.T) {
+	// Shift the entire table by fractions of a pixel. Check independently
+	// authored PDF coordinates, without using the detector's pixel indices.
+	for i, value := range []string{"-1.25 mg/L", "+0.03 mmol/L", "-2.0e-3 g", "0.05 %"} {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			offset := float64(i) * 0.13
+			stream := fmt.Sprintf("q 1 0 0 1 %.3f %.3f cm %.2f w 25 100 150 30 re 100 100 m 100 130 l 25 110 m 175 110 l 25 120 m 175 120 l S Q\nBT /F1 5 Tf 110 113 Td (%s) Tj ET\n", offset, offset, 0.3+0.2*float64(i), value)
+			b := fixturePDFWithStream(false, "20 20 280 280", stream)
+			d := openClipFixture(t, []byte(strings.ReplaceAll(string(b), "/Rotate 90", "/Rotate 0 ")))
+			got, err := d.SuggestRuledTable(context.Background(), 3)
+			if err != nil || len(got.Cells) != 6 || got.Cells[3].Text != value {
+				t.Fatalf("value lost: %v %s", err, got.Reason)
+			}
+			// Verify the known signed text lies inside the returned cell.
+			box := got.Cells[3].Source.Region
+			if box.Left >= 110 || box.Right <= 140 || box.Bottom >= 113 || box.Top <= 118 {
+				t.Fatalf("value outside its cell: %+v", box)
+			}
+			// The detector quantizes rule centers at 800, even at larger zoom.
+			// Bound the known displacement independently of render rounding.
+			for _, delta := range []float64{box.Left - 100 - offset, box.Bottom - 110 - offset, box.Right - 175 - offset, box.Top - 120 - offset} {
+				if delta < -1.5*260/800 || delta > 1.5*260/800 {
+					t.Fatalf("rule displaced beyond detection tolerance: %v", delta)
+				}
+			}
+			for _, width := range []int{800, 1600} {
+				im, err := d.RenderRegionAtWidth(got.Cells[3].Source, width)
+				if err != nil {
+					t.Fatal(err)
+				}
+				toPx := func(z float64) int { return int(z*float64(width)/260 + 0.5) }
+				assertVisualBox(t, im, image.Rect(toPx(box.Left-20), toPx(280-box.Top), toPx(box.Right-20), toPx(280-box.Bottom)))
 			}
 		})
 	}
