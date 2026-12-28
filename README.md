@@ -26,4 +26,6 @@ Use Go 1.27.5 and the Windows x64 PDFium build identified in the [example](cmd/d
 
 See the [release notes](https://github.com/nexus-scholar/scholar-documents/releases) for the evaluation scope and known limitations.
 
+[Navigate a scientific page](navigation.md) to inspect candidate section headings, two-column prose, images and caption anchors. The experimental view keeps each source location separate from its proposed interpretation.
+
 Experimental Go APIs suggest [table regions and measurements](table-review.md) on partially ruled or borderless pages and [cells in complete grids](ruled-tables.md). Check each value and its headers on the original page.
