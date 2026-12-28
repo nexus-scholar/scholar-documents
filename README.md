@@ -1,6 +1,6 @@
 # Scholar Documents
 
-Scholar Documents helps researchers return to the page behind a quotation. Search a local scientific PDF, save the exact passage and reopen the highlighted region to check the source.
+Scholar Documents helps researchers return to the page behind a quotation. Search local scientific PDFs, save the exact passage and reopen the highlighted region to check the source.
 
 **Development preview** · Windows x64 · Go library and command-line example
 
@@ -11,6 +11,8 @@ This source release is for developers evaluating the PDF workflow. It requires a
 1. Follow the [Windows example](cmd/doc-a1/README.md) to build the tool and generate a synthetic paper with a repeated phrase.
 2. Save the second occurrence. The locator records the source fingerprint, physical page, character positions, surrounding text, geometry and extraction details.
 3. Close the program. Reopen the saved passage in a new process and compare the highlighted page with the text. Changes to the source bytes invalidate the locator.
+
+To search several files or a folder offline, try the [collection example](collection.md). Identical copies share matches while retaining their own paths. Review file outcomes and retry incomplete selections.
 
 The Go library supports page ranges, cancellation and partial results. Check `Complete` before interpreting a search. On `ErrPartial`, usable matches remain available. Inspect `Failures` for pages that failed and `Issues` for possible omissions on processed pages. A missing match on an incomplete search cannot establish absence. Scans may have no searchable text.
 

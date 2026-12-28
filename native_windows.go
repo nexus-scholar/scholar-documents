@@ -4,6 +4,7 @@ package documents
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -64,9 +65,21 @@ func initialize() error {
 }
 
 func Open(path string) (*Document, error) {
+	return openContext(context.Background(), path, nil)
+}
+
+func openContext(ctx context.Context, path string, expected *[32]byte) (*Document, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	b, err := readBounded(path)
 	if err != nil {
 		return nil, err
+	}
+	// Attribute even a format error only to the bytes actually read.
+	digest := sha256.Sum256(b)
+	if expected != nil && digest != *expected {
+		return nil, errors.New("source changed before search")
 	}
 	if len(b) == 0 {
 		return nil, fmt.Errorf("%w: PDF header missing", ErrUnsupported)
@@ -75,12 +88,14 @@ func Open(path string) (*Document, error) {
 	if !bytes.Contains(header, []byte("%PDF-")) {
 		return nil, fmt.Errorf("%w: PDF header missing", ErrUnsupported)
 	}
-	lock.Lock()
+	if err = acquireSearchLock(ctx); err != nil {
+		return nil, err
+	}
 	defer lock.Unlock()
 	if err = initialize(); err != nil {
 		return nil, err
 	}
-	doc := &Document{path: path, data: b, digest: sha256.Sum256(b)}
+	doc := &Document{path: path, data: b, digest: digest}
 	doc.pin.Pin(&b[0])
 	// On Windows PDFium stores this error in the thread's OS last-error slot.
 	// Proc.Call returns the value captured immediately after the native call.
