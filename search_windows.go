@@ -162,37 +162,48 @@ func (d *Document) searchBounded(ctx context.Context, query string, from, to int
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Page %d: %d characters omitted from filtered text; raw text may include hidden or OCR layers.", page, data.omitted))
 		}
 		text, indexes := data.text, data.indexes
-		q := []rune(query)
-		occ := 0
 		pageStart := len(out)
 		var pageErr error
-		for i := 0; i+len(q) <= len(text); i++ {
-			if i%256 == 0 {
-				if err := ctx.Err(); err != nil {
-					native.closePage(p)
-					return SearchResult{}, err
+		if budget != nil && budget.rank != nil {
+			out, pageErr = budget.rank.readPage(ctx, p, info, d.digest, data, budget, out)
+			if errors.Is(pageErr, ErrResourceLimit) || ctx.Err() != nil {
+				native.closePage(p)
+				if ctx.Err() != nil {
+					return SearchResult{}, ctx.Err()
 				}
+				return SearchResult{}, pageErr
 			}
-			if string(text[i:i+len(q)]) != query {
-				continue
-			}
-			if budget != nil {
-				if budget.matches == 0 || budget.indices < len(q) {
-					native.closePage(p)
-					return SearchResult{}, fmt.Errorf("%w: collection match budget", ErrResourceLimit)
+		} else {
+			q := []rune(query)
+			occ := 0
+			for i := 0; i+len(q) <= len(text); i++ {
+				if i%256 == 0 {
+					if err := ctx.Err(); err != nil {
+						native.closePage(p)
+						return SearchResult{}, err
+					}
 				}
-				budget.matches--
-				budget.indices -= len(q)
+				if string(text[i:i+len(q)]) != query {
+					continue
+				}
+				if budget != nil {
+					if budget.matches == 0 || budget.indices < len(q) {
+						native.closePage(p)
+						return SearchResult{}, fmt.Errorf("%w: collection match budget", ErrResourceLimit)
+					}
+					budget.matches--
+					budget.indices -= len(q)
+				}
+				occ++
+				chosen := append([]int(nil), indexes[i:i+len(q)]...)
+				r, visibility, err := selectionGeometry(data, chosen)
+				if err != nil {
+					pageErr = err
+					break
+				}
+				before, after := data.selectionContext(i, i+len(q))
+				out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, HistoricalOrdinal: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility, CharacterIndices: chosen, ContextBefore: before, ContextAfter: after})
 			}
-			occ++
-			chosen := append([]int(nil), indexes[i:i+len(q)]...)
-			r, visibility, err := selectionGeometry(data, chosen)
-			if err != nil {
-				pageErr = err
-				break
-			}
-			before, after := data.selectionContext(i, i+len(q))
-			out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, HistoricalOrdinal: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility, CharacterIndices: chosen, ContextBefore: before, ContextAfter: after})
 		}
 		native.closePage(p)
 		if pageErr != nil {
@@ -228,25 +239,28 @@ func (d *Document) searchBounded(ctx context.Context, query string, from, to int
 	if err := ctx.Err(); err != nil {
 		return SearchResult{}, err
 	}
-	// Establish deterministic page-coordinate order for repeated passages.
-	// This is geometric ordering, not a claim about semantic reading order.
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Page != out[j].Page {
-			return out[i].Page < out[j].Page
+	// Ranked windows point into the original filtered occurrence order.
+	if budget == nil || budget.rank == nil {
+		// Establish deterministic page-coordinate order for repeated passages.
+		// This is geometric ordering, not a claim about semantic reading order.
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Page != out[j].Page {
+				return out[i].Page < out[j].Page
+			}
+			if out[i].Region.Bottom != out[j].Region.Bottom {
+				return out[i].Region.Bottom > out[j].Region.Bottom
+			}
+			return out[i].Region.Left < out[j].Region.Left
+		})
+		page, occ := 0, 0
+		for i := range out {
+			if out[i].Page != page {
+				page = out[i].Page
+				occ = 0
+			}
+			occ++
+			out[i].HistoricalOrdinal = occ
 		}
-		if out[i].Region.Bottom != out[j].Region.Bottom {
-			return out[i].Region.Bottom > out[j].Region.Bottom
-		}
-		return out[i].Region.Left < out[j].Region.Left
-	})
-	page, occ := 0, 0
-	for i := range out {
-		if out[i].Page != page {
-			page = out[i].Page
-			occ = 0
-		}
-		occ++
-		out[i].HistoricalOrdinal = occ
 	}
 	result.Matches = out
 	result.Complete = len(result.Failures) == 0 && len(result.Issues) == 0

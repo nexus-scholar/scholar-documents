@@ -189,7 +189,7 @@ func (s *citationScan) readPage(ctx context.Context, d *Document, p uintptr, pag
 					return Locator{}, fmt.Errorf("%w: citation span limit", ErrResourceLimit)
 				}
 				s.budget -= b - a
-				return citationLocator(p, info, data, s.Digest, start+a, start+b)
+				return filteredSpanLocator(p, info, data, s.Digest, start+a, start+b)
 			}
 			if err := s.line(trimmed, loc); err != nil {
 				return err
@@ -260,7 +260,7 @@ func citationNumberPaint(p uintptr, h int, pixels []byte, data inspectedPage, lo
 	return true
 }
 
-func citationLocator(p uintptr, info PageInfo, data inspectedPage, digest [32]byte, start, end int) (Locator, error) {
+func filteredSpanLocator(p uintptr, info PageInfo, data inspectedPage, digest [32]byte, start, end int) (Locator, error) {
 	indexes := append([]int(nil), data.indexes[start:end]...)
 	box, vis, err := selectionGeometry(data, indexes)
 	if err != nil {
@@ -272,7 +272,7 @@ func citationLocator(p uintptr, info PageInfo, data inspectedPage, digest [32]by
 		pageToDevice(p, 0, 0, 800, int32(h), 0, box.Left, box.Top, &x, &y) == 0 ||
 		pageToDevice(p, 0, 0, 800, int32(h), 0, box.Right, box.Bottom, &u, &v) == 0 ||
 		x == u || y == v || min(x, u) >= 800 || min(y, v) >= int32(h) || max(x, u) <= 0 || max(y, v) <= 0 {
-		return Locator{}, errors.New("citation highlight geometry unavailable")
+		return Locator{}, errors.New("source highlight geometry unavailable")
 	}
 	before, after := data.selectionContext(start, end)
 	return Locator{Digest: digest, Page: info.Page, Region: box, Text: string(data.text[start:end]), CropBox: info.Bounds, Rotation: info.Rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: vis, CharacterIndices: indexes, ContextBefore: before, ContextAfter: after}, nil
