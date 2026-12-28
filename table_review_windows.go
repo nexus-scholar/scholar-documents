@@ -31,8 +31,10 @@ type TableSuggestion struct {
 type TableCell struct {
 	Row, Column             int
 	RowHeader, ColumnHeader int
-	Text                    string
-	Source                  VisualLocator
+	// UnitCell is a one-based link from a value to a separate unit in its row, or zero.
+	UnitCell int
+	Text     string
+	Source   VisualLocator
 }
 
 func (b bodyBounds) region(crop Region) Region {
@@ -108,11 +110,11 @@ func (d *Document) SuggestTables(ctx context.Context, page int) (out TableSugges
 	if len(gs) > 25000 {
 		return TableSuggestions{Reason: "glyph limit"}, nil
 	}
-	pairs, why := pairedBodies(ctx, rules, gs)
+	pairs, why := pairedBodies(ctx, rules, gs, data)
 	if why != "" {
 		return TableSuggestions{Reason: why}, nil
 	}
-	plain := whitespaceBodies(gs, crop, data, pairs)
+	pairs, plain := tableBodies(gs, crop, data, pairs, rules)
 	if len(plain)+len(pairs) > 16 {
 		return TableSuggestions{Reason: "region limit"}, nil
 	}
@@ -120,6 +122,7 @@ func (d *Document) SuggestTables(ctx context.Context, page int) (out TableSugges
 		if err := ctx.Err(); err != nil {
 			return TableSuggestions{}, err
 		}
+		b, neighbor := excludeNeighborInk(b, gs, crop, data)
 		loc := VisualLocator{Schema: visualLocatorSchema, Digest: d.digest, EngineDigest: engineDigest, Page: page, CropBox: crop, Rotation: rot, Region: b.region(crop)}
 		if !validVisualRegion(loc.Region, crop) {
 			return TableSuggestions{Reason: "unsupported region bounds"}, nil
@@ -129,10 +132,10 @@ func (d *Document) SuggestTables(ctx context.Context, page int) (out TableSugges
 			t.Kind = "whitespace"
 		}
 
-		if t.Kind == "whitespace" && adjacentText(gs, b) {
+		if neighbor || t.Kind == "whitespace" && adjacentText(gs, b) {
 			t.Reason = "nearby text may change the header or row interpretation"
 		} else {
-			t.Cells, t.Reason, err = suggestMeasurements(ctx, p, size, loc, tableLines(gs, b), data)
+			t.Cells, t.Reason, err = suggestMeasurements(ctx, p, size, loc, tableLines(gs, b), data, rules)
 		}
 		if err != nil {
 			return TableSuggestions{}, err

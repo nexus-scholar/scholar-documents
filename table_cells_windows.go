@@ -9,29 +9,41 @@ import (
 )
 
 type cellPaint struct {
-	boxes   []Region
-	bands   []Region
-	gutters []Region
-	keep    map[uintptr]bool
+	boxes     []Region
+	bands     []Region
+	gutters   []Region
+	keep      map[uintptr]bool
+	separator Region
 }
 
-func suggestMeasurements(ctx context.Context, p uintptr, size pageSize, loc VisualLocator, lines []tableLine, data inspectedPage) ([]TableCell, string, error) {
+func suggestMeasurements(ctx context.Context, p uintptr, size pageSize, loc VisualLocator, lines []tableLine, data inspectedPage, rules []tableRule) ([]TableCell, string, error) {
 	const ambiguous = "inspect the region for ambiguous rows, headers or measurements"
 	const visibility = "unsupported text visibility or character mapping"
-	if len(lines) < 3 || len(lines) > 31 || !headerLine(lines[0], data) || !consistentColumns(lines) {
+	if len(lines) < 3 || len(lines) > 31 || len(lines[0].fields) < 2 || len(lines[0].fields) > 15 || !consistentColumns(lines) {
 		return nil, ambiguous, nil
 	}
 	if data.omitted != 0 {
 		return nil, visibility, nil
 	}
 	cols := len(lines[0].fields)
+	units := hasUnitColumn(lines[0], data)
 	var cells []TableCell
 	paint := cellPaint{keep: map[uintptr]bool{}}
+	if !headerLine(lines[0], data) {
+		y, ok := yearHeadings(lines, rules, loc.CropBox, data)
+		if !ok {
+			return nil, ambiguous, nil
+		}
+		paint.separator = Region{loc.CropBox.Left + lines[0].fields[0].left, y, loc.CropBox.Left + lines[0].fields[cols-1].right, y}
+	}
+	if !compatibleHeadings(lines, data) {
+		return nil, ambiguous, nil
+	}
 	for j := 0; j <= cols; j++ {
 		paint.gutters = append(paint.gutters, loc.Region)
 	}
 	for i, l := range lines {
-		if i > 0 && (!measureLine(l, data) || l.top < lines[i-1].bottom) {
+		if i > 0 && (!units && !measureLine(l, data) || l.top < lines[i-1].bottom) {
 			return nil, ambiguous, nil
 		}
 		band := Region{loc.Region.Left, loc.CropBox.Top - l.bottom, loc.Region.Right, loc.CropBox.Top - l.top}
@@ -55,7 +67,16 @@ func suggestMeasurements(ctx context.Context, p uintptr, size pageSize, loc Visu
 					obj = ch.object
 					box = ch.box
 				} else {
-					if ch.object != obj || ch.box.Left <= paint.boxes[len(paint.boxes)-1].Left || ch.box.Right <= box.Right {
+					if ch.object != obj {
+						// Only a word break in a text heading may span objects.
+						// Numeric fields, signs and suffixes must stay in one object.
+						if i != 0 || g.index != f.glyphs[k-1].index+2 || data.text[g.index-1] != ' ' {
+							return nil, visibility, nil
+						}
+						paint.keep[obj] = true
+						obj = ch.object
+					}
+					if ch.box.Left <= paint.boxes[len(paint.boxes)-1].Left || ch.box.Right <= box.Right {
 						return nil, visibility, nil
 					}
 					// Keep ink evidence exclusive to this glyph when kerning
@@ -88,6 +109,9 @@ func suggestMeasurements(ctx context.Context, p uintptr, size pageSize, loc Visu
 			if i > 0 && j > 0 {
 				cell.RowHeader = i*cols + 1
 				cell.ColumnHeader = j + 1
+				if units && j == 1 {
+					cell.UnitCell = i*cols + 3
+				}
 			}
 			cells = append(cells, cell)
 		}
@@ -161,6 +185,9 @@ func (a cellPaint) check(ctx context.Context, p uintptr, size pageSize) (bool, e
 		if err = ctx.Err(); err != nil {
 			return false, err
 		}
+		if a.separator.Right > a.separator.Left && !paintedSeparator(p, w, h, a.separator, orig) {
+			return false, nil
+		}
 		if !gridGlyphsPainted(p, w, h, a.boxes, orig, alone) {
 			return false, nil
 		}
@@ -232,4 +259,26 @@ func (a cellPaint) allowDividers(p uintptr, w, h int, orig, alone []byte) bool {
 		}
 	}
 	return true
+}
+
+func paintedSeparator(p uintptr, w, h int, b Region, pixels []byte) bool {
+	var left, right, y, unused int32
+	if pageToDevice(p, 0, 0, int32(w), int32(h), 0, b.Left, b.Top, &left, &y) == 0 ||
+		pageToDevice(p, 0, 0, int32(w), int32(h), 0, b.Right, b.Top, &right, &unused) == 0 || left < 0 || left >= right || right > int32(w) {
+		return false
+	}
+	for row := max(0, int(y)-1); row <= min(h-1, int(y)+1); row++ {
+		full := true
+		for x := int(left); x < int(right); x++ {
+			k := 4 * (row*w + x)
+			if pixels[k] >= 230 || pixels[k+1] >= 230 || pixels[k+2] >= 230 {
+				full = false
+				break
+			}
+		}
+		if full {
+			return true
+		}
+	}
+	return false
 }

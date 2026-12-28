@@ -193,7 +193,7 @@ func tableGlyphs(ctx context.Context, p uintptr, crop Region, data inspectedPage
 
 // Require two separated recurring anchors and at least two rows with
 // digits. Bound the cost of comparing a page full of unrelated positions.
-func hasTableAnchors(ctx context.Context, rows []rowBand, b bodyBounds, budget *int) bool {
+func hasTableAnchors(ctx context.Context, rows []rowBand, b bodyBounds, budget *int, data inspectedPage) bool {
 	if len(rows) < 3 {
 		return false
 	}
@@ -201,22 +201,42 @@ func hasTableAnchors(ctx context.Context, rows []rowBand, b bodyBounds, budget *
 	var anchors []int
 	nums := 0
 	proseOnly := true
+	equationRows, numericValues := 0, 0
+	narrativeRows := 0
 	for _, r := range rows {
 		sort.Slice(r.g, func(i, j int) bool { return r.g[i].x < r.g[j].x })
 		var parts []layoutGlyph
+		formula := false
+		var words []int
 		for _, g := range r.g {
+			if data.text[g.index] == '=' {
+				formula = true
+			}
 			if len(parts) > 0 && g.x-parts[len(parts)-1].u < max(4, .55*g.h) {
 				t := &parts[len(parts)-1]
 				t.u = max(t.u, g.u)
 				t.digits += g.digits
+				words[len(words)-1] = g.index
 			} else {
 				parts = append(parts, g)
+				words = append(words, g.index)
 			}
 		}
 		if len(parts) < 2 {
 			continue
 		}
 		groups = append(groups, parts)
+		if formula {
+			equationRows++
+		}
+		if len(parts) == 2 && words[1] >= parts[1].index && words[1]-parts[1].index < 96 {
+			literal := string(data.text[parts[1].index : words[1]+1])
+			if _, ok := measurementUnit(literal); ok {
+				numericValues++
+			} else if narrativeNumber(literal) {
+				narrativeRows++
+			}
+		}
 		// Repeated pairs of sentence-length fields alone are weak
 		// evidence, even if the prose mentions a number on each line.
 		if len(parts) != 2 {
@@ -235,6 +255,12 @@ func hasTableAnchors(ctx context.Context, rows []rowBand, b bodyBounds, budget *
 		if digit {
 			nums++
 		}
+	}
+	if numericValues >= 2 {
+		proseOnly = false
+	}
+	if equationRows >= 2 && equationRows*2 >= len(groups) || narrativeRows >= 2 && narrativeRows*2 >= len(groups) {
+		return false
 	}
 	if proseOnly || len(groups) < 3 || float64(len(groups)) < float64(len(rows))*.48 || nums < 2 {
 		return false
@@ -305,7 +331,28 @@ func denseRuleBounds(rules []tableRule) []tableRule {
 	return bounds
 }
 
-func pairedBodies(ctx context.Context, rules []tableRule, glyphs []layoutGlyph) ([]bodyBounds, string) {
+// A broad text line without internal column gutters is a potential
+// paragraph boundary. A single line can also be a table note.
+func narrativeBand(row rowBand, b bodyBounds, data inspectedPage) bool {
+	if len(row.g) < 20 {
+		return false
+	}
+	sort.Slice(row.g, func(i, j int) bool { return row.g[i].x < row.g[j].x })
+	letters := 0
+	right := row.g[0].u
+	for _, g := range row.g {
+		if g.x-right >= max(4, .65*g.h) {
+			return false
+		}
+		right = max(right, g.u)
+		if unicode.IsLetter(data.text[g.index]) {
+			letters++
+		}
+	}
+	return letters >= 20 && right-row.g[0].x > .70*(b.u-b.x)
+}
+
+func pairedBodies(ctx context.Context, rules []tableRule, glyphs []layoutGlyph, data inspectedPage) ([]bodyBounds, string) {
 	edges := rules
 	pairs := 0
 	for i, r := range rules {
@@ -335,6 +382,7 @@ func pairedBodies(ctx context.Context, rules []tableRule, glyphs []layoutGlyph) 
 			b := bodyBounds{min(l.l, r.l), l.y, max(l.r, r.r), r.y}
 			var rows []rowBand
 			last := b.y
+			prose := 0
 			for _, g := range glyphs {
 				if g.y < b.y || (g.x+g.u)/2 < b.x || (g.x+g.u)/2 > b.u {
 					continue
@@ -343,6 +391,25 @@ func pairedBodies(ctx context.Context, rules []tableRule, glyphs []layoutGlyph) 
 					break
 				}
 				if len(rows) == 0 || g.y-last > 2.8 {
+					// A terminal page rule can share the same width as the
+					// table header. Stop at a paragraph between local sections.
+					if n := len(rows); n > 0 {
+						band := rows[n-1]
+						if narrativeBand(band, b, data) {
+							prose++
+						} else {
+							prose = 0
+						}
+						if prose >= 3 {
+							at := rows[n-prose].y
+							rows = rows[:n-prose]
+							if len(rows) > 0 {
+								last = rows[len(rows)-1].y
+								b.v = (last + at) / 2
+							}
+							break
+						}
+					}
 					if g.y-last > 38 || (len(rows) > 0 && breakBetweenTables(rules, b, last, g.y)) {
 						rows = nil
 						break
@@ -352,7 +419,7 @@ func pairedBodies(ctx context.Context, rules []tableRule, glyphs []layoutGlyph) 
 				}
 				rows[len(rows)-1].g = append(rows[len(rows)-1].g, g)
 			}
-			if b.v-last <= 38 && hasTableAnchors(ctx, rows, b, &budget) {
+			if b.v-last <= 38 && hasTableAnchors(ctx, rows, b, &budget, data) {
 				cand = append(cand, b)
 			}
 			if budget < 0 {
