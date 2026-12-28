@@ -8,6 +8,8 @@ Developers can build the example with `go build -o doc-a1.exe ./cmd/doc-a1`, the
 
 For multiple files and folders, see [collection search](../../collection.md) for selection, retry, cancellation and JSON output.
 
+Use [page navigation](../../navigation.md) to inspect headings, columns, image regions and caption anchors and save their locators.
+
 For a manually marked region, including an image-only page, run `doc-a1.exe mark <pdf> <physical-page> <left> <bottom> <right> <top> <region.json>`, then `doc-a1.exe reopen-region <pdf> <region.json> <highlight.png> [width]` in a new process. Coordinates are PDF page user-space units with a bottom-left origin and must lie inside the effective page bounds. The saved region binds source bytes, page, engine, crop and rotation. It contains no transcription and its editable fields do not authenticate the selector. Visually check the resulting highlight.
 
 The record is unauthenticated. Editing its page number to another page with the same bounds and rotation can produce a valid highlight on that other page. Keep the saved record trustworthy and check the page shown.
