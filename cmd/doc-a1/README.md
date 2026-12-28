@@ -32,7 +32,7 @@ try {
 
 The test launches fresh processes with a restricted environment. It checks a missing DLL, adjacent DLL discovery, repeated text, aliases, ranking, inspection, citations, partial results, retry, source changes and PNG return. This does not establish network isolation or compatibility with every clean Windows machine.
 
-For local use, keep the trusted `pdfium.dll` beside the executable or use the absolute override. The override takes precedence. The library initializes once per process. Restart after changing the DLL. The base runtime needs no Go, Python, Docker or OCR. No installer or binaries are distributed here. Before distributing a build, review Go and module notices and include the PDFium and dependency licenses for the exact binary as described in [the supplier's license notes](https://pypi.org/project/pypdfium2/5.16.1/#license). Review any optional OCR runtime, DLLs and language data separately.
+For local use, keep the trusted `pdfium.dll` beside the executable or use the absolute override. The override takes precedence. The library initializes once per process. Restart after changing the DLL. The base runtime needs no Go, Python, Docker or OCR. No installer or binaries are distributed here. Before distributing a build, review Go and module notices and include the PDFium and dependency licenses for the exact binary as described in [the supplier's license notes](https://pypi.org/project/pypdfium2/5.16.1/#user-content-licensing). Review any optional OCR runtime, DLLs and language data separately.
 
 ## Save the second occurrence
 

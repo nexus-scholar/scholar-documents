@@ -22,7 +22,7 @@ To search several files or a folder offline, try the [collection example](collec
 
 The Go library supports page ranges, cancellation and partial results. Check `Complete` before interpreting a search. On `ErrPartial`, usable matches remain available. Inspect `Failures` for pages that failed and `Issues` for possible omissions on processed pages. A missing match on an incomplete search cannot establish absence. Scans may have no searchable text.
 
-The development API also supports saving a manually marked page rectangle and reopening it as a highlight, including on image-only pages. See the [Windows example](cmd/doc-a1/README.md) for coordinates and limitations.
+[Mark a figure or table](page-frames.md) on a rendered page and return to the same rectangle at another zoom level. It works on image-only pages without OCR.
 
 A matching locator links text to a PDF. It cannot prove who selected the passage or whether a researcher verified the claim. Keep locator files and rendered pages private.
 

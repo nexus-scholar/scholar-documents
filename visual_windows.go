@@ -69,6 +69,11 @@ func (d *Document) MarkRegion(page int, r Region) (VisualLocator, error) {
 		return VisualLocator{}, err
 	}
 	defer native.closePage(p)
+	return d.markRegion(p, page, r)
+}
+
+// markRegion is shared by PDF-coordinate and frame selections under lock.
+func (d *Document) markRegion(p uintptr, page int, r Region) (VisualLocator, error) {
 	crop, rotation, err := pageMetadata(p)
 	if err != nil {
 		return VisualLocator{}, err
@@ -118,18 +123,15 @@ func (d *Document) checkVisualPixelSize(page int, region Region, width int) erro
 	if native.pageSize(d.handle, int32(page-1), &size) == 0 || size.Width <= 0 || size.Height <= 0 {
 		return errors.New("page dimensions unavailable")
 	}
-	if width < 1 || width > 2400 {
-		return errors.New("render width exceeds limit")
+	dims, err := rasterSize(width, size)
+	if err != nil {
+		return err
 	}
-	height := int(float32(width)*size.Height/size.Width + 0.5)
-	if height < 1 || height > 10000 {
-		return errors.New("page dimensions exceed limit")
+	box, err := projectBox(p, dims, region)
+	if err != nil {
+		return err
 	}
-	var x1, y1, x2, y2 int32
-	if pageToDevice(p, 0, 0, int32(width), int32(height), 0, region.Left, region.Bottom, &x1, &y1) == 0 || pageToDevice(p, 0, 0, int32(width), int32(height), 0, region.Right, region.Top, &x2, &y2) == 0 {
-		return errors.New("highlight transform failed")
-	}
-	if x1 == x2 || y1 == y2 {
+	if box.Empty() {
 		return errors.New("visual region too small at this render resolution")
 	}
 	return nil

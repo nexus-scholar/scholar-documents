@@ -56,6 +56,10 @@ func initialize() error {
 		return fmt.Errorf("%w: %v", ErrEngineUnavailable, err)
 	}
 	purego.RegisterLibFunc(&pageToDevice, uintptr(d.Handle), "FPDF_PageToDevice")
+	// Older builds can still perform existing noninteractive operations.
+	if _, e := d.FindProc("FPDF_DeviceToPage"); e == nil {
+		purego.RegisterLibFunc(&deviceToPage, uintptr(d.Handle), "FPDF_DeviceToPage")
+	}
 	bindings := map[string]any{"FPDF_InitLibrary": &native.init, "FPDF_CloseDocument": &native.closeDocument, "FPDF_GetPageCount": &native.pageCount, "FPDF_GetPageSizeByIndexF": &native.pageSize, "FPDF_GetPageLabel": &native.pageLabel, "FPDF_GetPageBoundingBox": &native.bounds, "FPDFPage_GetRotation": &native.rotation, "FPDF_LoadPage": &native.loadPage, "FPDF_ClosePage": &native.closePage, "FPDFText_LoadPage": &native.loadText, "FPDFText_ClosePage": &native.closeText, "FPDFText_CountChars": &native.countChars, "FPDFText_GetUnicode": &native.getUnicode, "FPDFText_GetTextObject": &native.textObject, "FPDFText_GetCharBox": &native.charBox, "FPDFTextObj_GetTextRenderMode": &native.renderMode, "FPDFPageObj_GetClipPath": &native.clipPath, "FPDFClipPath_CountPaths": &native.clipPaths, "FPDFClipPath_CountPathSegments": &native.clipSegments, "FPDFClipPath_GetPathSegment": &native.clipSegment, "FPDFPathSegment_GetType": &native.segmentType, "FPDFPathSegment_GetClose": &native.segmentClosed, "FPDFPathSegment_GetPoint": &native.segmentPoint, "FPDFPage_CountObjects": &native.pageObjectCount, "FPDFPage_GetObject": &native.pageObject, "FPDFPageObj_SetIsActive": &native.setActive, "FPDFBitmap_CreateEx": &native.createBitmap, "FPDFBitmap_Destroy": &native.destroyBitmap, "FPDF_RenderPageBitmap": &native.renderBitmap}
 	for name, fn := range bindings {
 		purego.RegisterLibFunc(fn, uintptr(d.Handle), name)
@@ -142,6 +146,7 @@ func (d *Document) Close() error {
 		native.closeDocument(d.handle)
 		d.pin.Unpin()
 		d.closed = true
+		d.frame = nil
 	}
 	return nil
 }

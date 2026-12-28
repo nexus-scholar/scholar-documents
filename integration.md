@@ -7,7 +7,8 @@ Use the Go package `github.com/nexus-scholar/scholar-documents` for application 
 | Surface | Contract |
 |---|---|
 | Core Go library | `Open`, `Close`, `PageCount`, `PageInfo`, `Render`, exact `Search`, `SearchPages`, `SearchContext`, `SearchCollection` and `RetryPaths`. Check coverage and per-file outcomes. |
-| Source return | Persist a complete `Locator` or `VisualLocator`. Use `Reopen` to revalidate a native text selection at 800 px, or call `RenderHighlight` directly on an open document for an image. Width variants accept 1–2,400 pixels, subject to the height and geometry limits. Use `MarkRegion` and `RenderRegionAtWidth` for manual regions. |
+| Source return | Persist a complete `Locator` or `VisualLocator`. Use `Reopen` to revalidate a native text selection at 800 px, or call `RenderHighlight` directly on an open document for an image. Width variants accept 1–2,400 pixels, subject to the height and geometry limits. Use `MarkRegion` and `RenderRegionAtWidth` for manual regions in PDF coordinates. |
+| [On-screen selection](page-frames.md) | Use `RenderPageAtWidth`, `MarkPixels` and `Project` with the latest frame from that open document. Use the actual raster bounds. Save only the `VisualLocator` and obtain a fresh frame after reopening. |
 | Experimental interpretation | Ranked passage scores, segmentation, citations, table suggestions, multilingual inspection and OCR predictions may change. Preserve the exact source record alongside any suggestion. |
 | Example CLI | `doc-a1` demonstrates the Go workflows. Pin its build for automation. Human diagnostics, example command syntax and report JSON are outside the durable locator contract. |
 

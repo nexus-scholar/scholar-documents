@@ -138,12 +138,14 @@ type Document struct {
 	handle uintptr
 	closed bool
 	pin    runtime.Pinner
+	frame  *PageFrame
 }
 
 var lock sync.Mutex
 var dll *syscall.DLL
 var loadDocumentProc *syscall.Proc
 var pageToDevice func(uintptr, int32, int32, int32, int32, int32, float64, float64, *int32, *int32) int32
+var deviceToPage func(uintptr, int32, int32, int32, int32, int32, int32, int32, *float64, *float64) int32
 var engineDigest [32]byte
 
 // searchInvocations tracks passage-search entry for the direct-reopen invariant.
