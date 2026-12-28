@@ -27,7 +27,26 @@ jobs:
         run: |
           $files = gofmt -l .
           if ($files) { $files; throw 'Go files need formatting' }
+      - name: Build portable CLI from verified modules
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+          GOWORK: 'off'
+          GOTOOLCHAIN: local
+        run: |
+          go mod download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:GOPROXY = 'off'
+          go mod verify
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tool = Join-Path $env:RUNNER_TEMP 'doc-a1.exe'
+          go build -mod=readonly -trimpath -buildvcs=false -o $tool ./cmd/doc-a1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "DOC_TEST_CLI=$tool" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Test and vet
+        env:
+          GOPROXY: 'off'
+          GOTOOLCHAIN: local
         shell: pwsh
         run: |
           go test -count=1 -v ./...

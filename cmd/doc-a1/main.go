@@ -53,6 +53,24 @@ func writeNewWithLink(path string, data []byte, link func(string, string) error)
 	return link(tmp, path)
 }
 
+// Bound locator input even if the file grows while it is being read.
+func readLocator(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	const limit = 8 << 20
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, errors.New("locator exceeds limit")
+	}
+	return data, nil
+}
+
 func run(args []string) error {
 	if len(args) > 1 && args[1] == "evidence" {
 		return evidenceCommand(args[2:], os.Stdout)
@@ -110,7 +128,7 @@ func run(args []string) error {
 	}
 	switch args[1] {
 	case "reopen-region":
-		b, err := os.ReadFile(args[3])
+		b, err := readLocator(args[3])
 		if err != nil {
 			return err
 		}
@@ -147,13 +165,16 @@ func run(args []string) error {
 		if len(result.Matches) < 2 {
 			return fmt.Errorf("second occurrence unavailable; found %d", len(result.Matches))
 		}
+		if _, err = doc.RenderHighlight(result.Matches[1]); err != nil {
+			return err
+		}
 		b, err := json.MarshalIndent(result.Matches[1], "", "  ")
 		if err != nil {
 			return err
 		}
 		return writeNew(args[4], b)
 	case "reopen":
-		b, err := os.ReadFile(args[3])
+		b, err := readLocator(args[3])
 		if err != nil {
 			return err
 		}

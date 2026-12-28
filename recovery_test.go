@@ -302,3 +302,46 @@ func TestMissingPageTreeCannotReportComplete(t *testing.T) {
 		t.Fatalf("missing page tree: %v", err)
 	}
 }
+
+func TestSourceMismatchRecovery(t *testing.T) {
+	data := fixturePDF()
+	d := openClipFixture(t, data)
+	report, err := d.Search("stable result")
+	if err != nil || len(report.Matches) != 2 {
+		t.Fatal(err)
+	}
+	loc := report.Matches[1]
+	mark, err := d.MarkRegion(loc.Page, loc.Region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := append([]byte(nil), data...)
+	replacement[len(data)-1] ^= 1
+	if err := os.WriteFile(d.path, replacement, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if r, e := d.Search("stable result"); !errors.Is(e, ErrSourceChanged) || len(r.Matches) > 0 || r.Complete {
+		t.Fatal("stale search", e)
+	}
+	if _, e := Reopen(d.path, loc); !errors.Is(e, ErrSourceChanged) {
+		t.Fatal("reopen mismatch", e)
+	}
+	if _, e := d.RenderHighlight(loc); !errors.Is(e, ErrSourceChanged) {
+		t.Fatal("text mismatch", e)
+	}
+	if _, e := d.RenderRegionAtWidth(mark, 800); !errors.Is(e, ErrSourceChanged) {
+		t.Fatal("visual mismatch", e)
+	}
+	if err := os.WriteFile(d.path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := Reopen(d.path, loc); e != nil {
+		t.Fatal("original bytes did not recover", e)
+	}
+	if err := os.Remove(d.path); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := Reopen(d.path, loc); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("missing file", e)
+	}
+}

@@ -87,8 +87,11 @@ func (d *Document) RenderRegionAtWidth(loc VisualLocator, width int) (image.Imag
 	if loc.Schema != visualLocatorSchema {
 		return nil, errors.New("invalid visual locator schema")
 	}
-	if loc.Digest != d.digest || loc.EngineDigest != engineDigest {
-		return nil, errors.New("source or engine changed")
+	if loc.Digest != d.digest {
+		return nil, ErrSourceChanged
+	}
+	if loc.EngineDigest != engineDigest {
+		return nil, errors.New("locator engine changed")
 	}
 	current, err := d.MarkRegion(loc.Page, loc.Region)
 	if err != nil {

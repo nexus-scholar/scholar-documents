@@ -2,9 +2,9 @@
 
 Scholar Documents helps researchers return to the page behind a quotation. Search local scientific PDFs, save the exact passage and reopen the highlighted region to check the source.
 
-**Development preview** · Windows x64 · Go library and command-line example
+**Windows x64** · Go library and command-line example
 
-This source release is for developers evaluating the PDF workflow. It requires a separately supplied PDFium DLL. A graphical reader, installer and bundled runtime are outside this release.
+The offline workflow requires a separately supplied PDFium DLL. Read the [Go integration guide](integration.md) for the supported operations, experimental features and recovery rules. No installer or runtime binaries are bundled.
 
 ## Try the evidence workflow
 

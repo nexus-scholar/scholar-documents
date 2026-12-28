@@ -86,12 +86,26 @@ func evidenceCommand(args []string, out io.Writer) error {
 		return errors.New("requested evidence hit unavailable")
 	}
 	h := r.Hits[selected-1]
-	var loc any = h.Source
+	// Reporting may have blocked while the source changed. Recheck the
+	// selection against the file and the default output resolution before saving.
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	var loc any
 	if h.Layer == "ocr" {
-		loc, err = r.OCRLocator(selected)
-		if err != nil {
+		prediction, e := r.OCRLocator(selected)
+		if e != nil {
+			return e
+		}
+		if _, e = d.RenderOCRAtWidth(prediction, 1600); e != nil {
+			return e
+		}
+		loc = prediction
+	} else {
+		if _, err = d.RenderHighlight(*h.Source); err != nil {
 			return err
 		}
+		loc = h.Source
 	}
 	b, err := json.Marshal(loc)
 	if err != nil {
@@ -116,18 +130,9 @@ func reopenOCR(args []string) error {
 			return usage
 		}
 	}
-	f, err := os.Open(args[1])
+	b, err := readLocator(args[1])
 	if err != nil {
 		return err
-	}
-	defer f.Close()
-	const limit = 8 << 20
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return err
-	}
-	if len(b) > limit {
-		return errors.New("OCR locator exceeds limit")
 	}
 	var loc documents.OCRLocator
 	dec := json.NewDecoder(bytes.NewReader(b))

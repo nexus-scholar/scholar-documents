@@ -64,6 +64,8 @@ func initialize() error {
 	return nil
 }
 
+// Open reads a bounded snapshot of a local PDF. Keep its path accessible
+// for the lifetime of the document. Close the returned handle after use.
 func Open(path string) (*Document, error) {
 	return openContext(context.Background(), path, nil)
 }
@@ -79,7 +81,7 @@ func openContext(ctx context.Context, path string, expected *[32]byte) (*Documen
 	// Attribute even a format error only to the bytes actually read.
 	digest := sha256.Sum256(b)
 	if expected != nil && digest != *expected {
-		return nil, errors.New("source changed before search")
+		return nil, ErrSourceChanged
 	}
 	if len(b) == 0 {
 		return nil, fmt.Errorf("%w: PDF header missing", ErrUnsupported)
@@ -131,6 +133,8 @@ func openContext(ctx context.Context, path string, expected *[32]byte) (*Documen
 	}
 	return doc, nil
 }
+
+// Close releases the native handle. Repeated calls are safe.
 func (d *Document) Close() error {
 	lock.Lock()
 	defer lock.Unlock()
@@ -141,6 +145,8 @@ func (d *Document) Close() error {
 	}
 	return nil
 }
+
+// PageCount returns the snapshot page count, or zero after Close.
 func (d *Document) PageCount() int {
 	lock.Lock()
 	defer lock.Unlock()

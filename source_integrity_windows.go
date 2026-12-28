@@ -59,7 +59,7 @@ func readSnapshot(f *os.File, size int64) ([]byte, error) {
 func readSourceChunk(f *os.File, b []byte) error {
 	_, err := io.ReadFull(f, b)
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return errors.New("source changed")
+		return ErrSourceChanged
 	}
 	return err
 }
@@ -110,10 +110,10 @@ func compareSource(path string, snapshot []byte) error {
 		return err
 	}
 	if info.Size() > maxDocumentBytes {
-		return errors.New("document exceeds 256 MiB limit")
+		return fmt.Errorf("%w: document exceeds 256 MiB limit", ErrResourceLimit)
 	}
 	if info.Size() != int64(len(snapshot)) {
-		return errors.New("source changed")
+		return ErrSourceChanged
 	}
 	scratch := comparisonBuffers.Get().(*[comparisonChunkSize]byte)
 	buf := scratch[:min(len(scratch), len(snapshot))]
@@ -127,7 +127,7 @@ func compareSource(path string, snapshot []byte) error {
 			return err
 		}
 		if !bytes.Equal(buf[:n], snapshot[:n]) {
-			return errors.New("source changed")
+			return ErrSourceChanged
 		}
 		snapshot = snapshot[n:]
 	}
@@ -138,7 +138,7 @@ func checkSourceEnd(f *os.File) error {
 	var extra [1]byte
 	n, err := f.Read(extra[:])
 	if n > 0 {
-		return errors.New("source changed")
+		return ErrSourceChanged
 	}
 	if err == nil {
 		return errors.New("source verification incomplete")

@@ -79,6 +79,17 @@ func BenchmarkSearchSource(b *testing.B) {
 			d.Close()
 		})
 	})
+	first, err := doc.SearchPages(query, 1, 1)
+	if err != nil || len(first.Matches) != 1 {
+		b.Fatal("missing benchmark selection", err)
+	}
+	b.Run("Reopen", func(b *testing.B) {
+		measure(b, func() {
+			if _, err := Reopen(path, first.Matches[0]); err != nil {
+				b.Fatal(err)
+			}
+		})
+	})
 	for _, last := range []int{1, pages} {
 		b.Run(fmt.Sprintf("SearchPages-%d", last), func(b *testing.B) {
 			measure(b, func() {

@@ -1,10 +1,58 @@
 # Search and reopen a PDF passage on Windows
 
-This Windows-only prototype requires a compatible native PDFium DLL. A built executable looks for `pdfium.dll` in its own directory. For development, `SCHOLAR_PDFIUM_DLL` can instead specify an absolute DLL path. Relative overrides are rejected. The tests have been exercised with the Windows x64 PDFium 161.0.8216.0 binary from pypdfium2 5.16.1. The binary is not included in this repository. Its SHA-256 is `8ce04d95762c702e1ca4ad22dc32cb3fbc196db80d77dfc9b5682059cb127eaa`. Provisioning and redistribution require separate review.
+## Build and check an offline setup
 
-To create the synthetic fixture outside the repository, set `DOC_TEST_PDF` to the desired output path and run `go test -count=1 ./...`. The generated file contains an image-only page, a blank page and a rotated, cropped page with two repeated passages and clipped text. The test fixture is generated from source in this repository.
+Use Go 1.27.5 on Windows x64. Provision the pinned modules from `go.mod` and `go.sum` with `go mod download` while connected, or use a prefilled trusted module cache. Supply the Windows x64 PDFium 161.0.8216.0 DLL from [pypdfium2 5.16.1](https://pypi.org/project/pypdfium2/5.16.1/#files). The DLL is separate from this repository. Set `SCHOLAR_PDFIUM_DLL` to its absolute path in a fresh PowerShell session.
 
-Developers can build the example with `go build -o doc-a1.exe ./cmd/doc-a1`, then put the tested `pdfium.dll` beside that executable. The built executable does not need Go, Python or Docker to run. Invoke `doc-a1.exe select <pdf> <phrase> <locator.json>` to save the second matching occurrence, then `doc-a1.exe reopen <pdf> <locator.json> <highlight.png>` in a new process to verify the document hash and render the stored region. The output path must be new. The command creates a temporary file and publishes it with an exclusive hard link, which requires hard-link support on the destination filesystem. The locator contains the selected text. Keep it and the rendered page private when processing real research material.
+Run from the module root. The following checks the file digest before use, disables module fetching, builds without a C compiler and exercises the actual executable. It creates a private temporary folder. Use a new folder for every run.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$dll = $env:SCHOLAR_PDFIUM_DLL
+$pin = '8ce04d95762c702e1ca4ad22dc32cb3fbc196db80d77dfc9b5682059cb127eaa'
+if (!$dll -or (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $pin) {
+    throw 'Supply the pinned PDFium DLL'
+}
+$env:GOTOOLCHAIN = 'local'
+$env:GOWORK = 'off'
+$env:GOPROXY = 'off'
+$env:CGO_ENABLED = '0'
+go mod verify
+if ($LASTEXITCODE) { throw 'Check the module cache' }
+$demo = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))
+$tool = Join-Path $demo 'doc-a1.exe'
+go build -mod=readonly -trimpath -buildvcs=false -o $tool ./cmd/doc-a1
+if ($LASTEXITCODE) { throw 'Build failed' }
+$env:DOC_TEST_CLI = $tool
+try {
+    go test -count=1 -run '^TestPortableResearchWorkflow$' -v .
+    if ($LASTEXITCODE) { throw 'Workflow check failed' }
+} finally { Remove-Item Env:DOC_TEST_CLI }
+```
+
+The test launches fresh processes with a restricted environment. It checks a missing DLL, adjacent DLL discovery, repeated text, aliases, ranking, inspection, citations, partial results, retry, source changes and PNG return. This does not establish network isolation or compatibility with every clean Windows machine.
+
+For local use, keep the trusted `pdfium.dll` beside the executable or use the absolute override. The override takes precedence. The library initializes once per process. Restart after changing the DLL. The base runtime needs no Go, Python, Docker or OCR. No installer or binaries are distributed here. Before distributing a build, review Go and module notices and include the PDFium and dependency licenses for the exact binary as described in [the supplier's license notes](https://pypi.org/project/pypdfium2/5.16.1/#license). Review any optional OCR runtime, DLLs and language data separately.
+
+## Save the second occurrence
+
+In the same session, create an original fixture with an image-only page, a blank page and a rotated, cropped page containing repeated and clipped text.
+
+```powershell
+$pdf = Join-Path $demo 'study.pdf'
+$env:DOC_TEST_PDF = $pdf
+try {
+    go test -run '^TestVisibleSecondOccurrenceReopens$' -count=1 .
+    if ($LASTEXITCODE) { throw 'Fixture failed' }
+} finally { Remove-Item Env:DOC_TEST_PDF }
+& $tool select $pdf 'stable result' "$demo\hit.json"
+if ($LASTEXITCODE) { throw 'Selection failed' }
+& $tool reopen $pdf "$demo\hit.json" "$demo\highlight.png"
+if ($LASTEXITCODE) { throw 'Reopen failed' }
+Get-Item "$demo\highlight.png"
+```
+
+Inspect physical page 3. Use new output names on a filesystem that supports hard links. Keep locators and rendered pages private. See the [Go integration and recovery guide](../../integration.md) for error handling, compatibility and retry rules.
 
 For multiple files and folders, see [collection search](../../collection.md) for selection, retry, cancellation and JSON output.
 
@@ -20,7 +68,7 @@ The record is unauthenticated. Editing its page number to another page with the 
 
 Visual records use a required schema and reject missing or null geometry. Rendered pages have a maximum height of 10,000 pixels. For a tall page that exceeds it, choose a lower output width. A very small region can collapse at the requested resolution; choose a larger render width within the limits or select a larger region.
 
-The executable and DLL have been exercised in an isolated local directory with a restricted environment. A clean Windows machine with enforced network isolation has not yet been tested. This is a development example, not a packaged installer.
+## Coverage and recovery
 
 Search uses exact, case-sensitive text. Occurrences are ordered by physical page, descending PDF-coordinate bottom and ascending left coordinate. This geometric order can differ from reading order. The v6 filter compares rasters with groups of candidate objects disabled and checks the combined omissions at two scales. Unchanged pixels do not prove that a particular glyph is invisible.
 
@@ -40,8 +88,8 @@ Each search records a local run identifier, coverage of the requested inclusive 
 
 `PageInfo` and each successful page result include one-based physical identity, PDFium's effective visible bounds, rotation, dimensions in PDFium page units and any available PDF page label. Physical scale is unverified. A non-default /UserUnit can make these dimensions differ from physical points. The PDF label is document metadata and may differ from a number visibly printed on the page. Missing or invalid labels do not establish what is printed. An empty text layer remains uncertain rather than being classified as blank or image-only.
 
-Missing inputs use the standard file-not-found error. `ErrPasswordRequired`, `ErrUnsupported`, `ErrDamaged`, `ErrResourceLimit` and `ErrEngineUnavailable` distinguish the tested input states. The example does not prompt for passwords.
+Missing inputs use the standard file-not-found error. `ErrSourceChanged` identifies a detected mismatch with the original bytes. `ErrPasswordRequired`, `ErrUnsupported`, `ErrDamaged`, `ErrResourceLimit` and `ErrEngineUnavailable` distinguish the tested input states. The example does not prompt for passwords.
 
 The Go API's `SearchContext` accepts cancellation and discards results when cancellation is observed. It checks cancellation while waiting for the engine and between page and visibility operations. An in-progress native PDFium call or source verification must finish before cancellation can return. The command's output publication keeps the final path absent until a fully written temporary file is linked. A forced process termination before publication can leave that temporary file behind; automatic recovery and cleanup are not implemented.
 
-Source checks during processing compare the complete file byte-for-byte with the pinned input snapshot. Opening and reopening retain SHA-256 document identity. The source is not locked: as with the previous streamed-hash checks, a modification and restoration entirely between checks cannot be observed. Each page check still reads the complete file, so large multi-page documents can incur substantial I/O.
+Source checks during processing compare the complete file byte-for-byte with the pinned input snapshot. Opening and reopening retain SHA-256 document identity. The source remains unlocked. A modification and restoration entirely between checks cannot be observed. Each page check still reads the complete file, so large multi-page documents can incur substantial I/O.
