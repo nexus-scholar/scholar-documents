@@ -339,3 +339,73 @@ func TestReadingOrderRejectsInlineMarker(t *testing.T) {
 		t.Fatalf("inline marker: %q, %v", got.Reason, err)
 	}
 }
+
+// A line suggestion is useful only if the default Reopen render can return it.
+func TestReadingOrderTallPage(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	stream := orderStream("")
+	pdf := reviewPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 3600] /CropBox [20 20 280 3500] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		reviewStream(stream),
+	})
+	d := openClipFixture(t, pdf)
+	got, err := d.SuggestReadingOrder(context.Background(), 1)
+	if len(got.Lines) > 0 {
+		_, replay := Reopen(d.path, got.Lines[0])
+		t.Fatalf("suggested %d lines on tall page, reopen: %v", len(got.Lines), replay)
+	}
+	if err != nil || !strings.Contains(got.Reason, "dimensions exceed limit") || got.Page.Page != 1 || !strings.Contains(got.Page.Visible, "First left column line.") {
+		t.Fatalf("lost page or diagnostic: %q %v", got.Reason, err)
+	}
+}
+
+func TestReadingOrderRuledProseTable(t *testing.T) {
+	var body strings.Builder
+	rows := [][2]string{
+		{"Group one climate data", "Recorded at eastern sites"},
+		{"Group two rainfall data", "Reported for inland sites"},
+		{"Group three salinity data", "Detected in coastal sites"},
+	}
+	for i, row := range rows {
+		fmt.Fprintf(&body, "BT /F1 9 Tf 30 %d Td (%s) Tj ET\nBT /F1 9 Tf 165 %d Td (%s) Tj ET\n", 220-14*i, row[0], 220-14*i, row[1])
+	}
+	grid := "q 0.5 w 25 185 250 46 re 150 185 m 150 231 l 25 199 m 275 199 l 25 213 m 275 213 l S Q\n"
+	d, _ := orderFixture(t, grid+body.String())
+	got, err := d.SuggestReadingOrder(context.Background(), 3)
+	if err != nil || len(got.Lines) != 0 || !strings.Contains(got.Reason, "rule") || !strings.Contains(got.Page.Visible, rows[1][1]) {
+		t.Fatalf("ruled prose table: %d lines reason=%q err=%v", len(got.Lines), got.Reason, err)
+	}
+}
+
+func TestReadingOrderCollapsedFooter(t *testing.T) {
+	d, path := orderFixture(t, orderStream("")+"BT /F1 8 Tf 1 0 0 0.01 146 25.3 Tm (13) Tj ET\n")
+	got, err := d.SuggestReadingOrder(context.Background(), 3)
+	if n := len(got.Lines); n != 0 {
+		_, replay := Reopen(path, got.Lines[n-1])
+		t.Fatalf("suggested %d lines with collapsed footer, reopen: %v", n, replay)
+	}
+	if err != nil || !strings.Contains(got.Reason, "highlight") || !strings.Contains(got.Page.Visible, "13") {
+		t.Fatalf("lost footer or diagnostic: %q %v", got.Reason, err)
+	}
+}
+
+func TestReadingOrderCancellationDuringRuleCheck(t *testing.T) {
+	d, _ := orderFixture(t, orderStream(""))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	render := native.renderBitmap
+	defer func() { native.renderBitmap = render }()
+	native.renderBitmap = func(bitmap, page uintptr, x, y, w, h, rotate, flags int32) {
+		render(bitmap, page, x, y, w, h, rotate, flags)
+		cancel()
+	}
+	got, err := d.SuggestReadingOrder(ctx, 3)
+	if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(got, ReadingOrder{}) {
+		t.Fatalf("cancelled raster check returned %d lines, error %v", len(got.Lines), err)
+	}
+}

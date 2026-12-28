@@ -143,7 +143,7 @@ func Reopen(path string, loc Locator) (Locator, error) {
 	if e = d.validateLocator(loc); e != nil {
 		return Locator{}, e
 	}
-	if _, e = d.render(loc.Page, &loc.Region, 800); e != nil {
+	if _, e = d.render(loc.Page, &loc.Region, defaultHighlightWidth); e != nil {
 		return Locator{}, e
 	}
 	return loc, nil

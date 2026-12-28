@@ -64,6 +64,11 @@ func (d *Document) SuggestReadingOrder(ctx context.Context, page int) (ReadingOr
 	if err := ctx.Err(); err != nil {
 		return ReadingOrder{}, err
 	}
+	height, sizeErr := renderHeight(pageSize{info.WidthPageUnits, info.HeightPageUnits}, defaultHighlightWidth)
+	if len(spans) > 0 && sizeErr != nil {
+		out.Reason = sizeErr.Error()
+		spans = nil
+	}
 	if len(spans) > 0 {
 		id, err := newRunID(rand.Reader)
 		if err != nil {
@@ -83,6 +88,11 @@ func (d *Document) SuggestReadingOrder(ctx context.Context, page int) (ReadingOr
 			if err != nil {
 				return ReadingOrder{}, err
 			}
+			if _, err := highlightPixels(p, region, defaultHighlightWidth, height); err != nil {
+				out.Lines = nil
+				out.Reason = "line highlight unavailable at default reopen resolution"
+				break
+			}
 			before, after := data.selectionContext(s.start, s.end)
 			prov.Visibility = visibility
 			prov.Warnings = []string{visibilityWarning, orderWarning}
@@ -99,6 +109,24 @@ func (d *Document) SuggestReadingOrder(ctx context.Context, page int) (ReadingOr
 	if err := ctx.Err(); err != nil {
 		return ReadingOrder{}, err
 	}
+	// Only render pages that otherwise qualify. A ruled prose table can
+	// have exactly the same text positions as two genuine columns.
+	if len(out.Lines) > 0 {
+		pixels, renderErr := bitmap(p, defaultHighlightWidth, height)
+		if err := ctx.Err(); err != nil {
+			return ReadingOrder{}, err
+		}
+		if renderErr != nil {
+			return ReadingOrder{}, renderErr
+		}
+		if hasCrossColumnRules(pixels, defaultHighlightWidth) {
+			out.Lines = nil
+			out.Reason = "horizontal rules across columns may indicate a table"
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return ReadingOrder{}, err
+	}
 	err = d.checkSource()
 	if cancelled := ctx.Err(); cancelled != nil {
 		return ReadingOrder{}, cancelled
@@ -110,6 +138,34 @@ func (d *Document) SuggestReadingOrder(ctx context.Context, page int) (ReadingOr
 		return out, fmt.Errorf("%w: page %d: %s", ErrPartial, page, out.Reason)
 	}
 	return out, nil
+}
+
+// Two distinct bands of continuous ink across the middle
+// third are enough to abstain. Ignore near-white pixels. Broken or faint
+// lines and borderless tables can escape this conservative check.
+func hasCrossColumnRules(pixels []byte, width int) bool {
+	bands := 0
+	inBand := false
+	for len(pixels) > 0 {
+		row := pixels[:4*width]
+		pixels = pixels[len(row):]
+		solid := true
+		for x := width / 3; x < 2*width/3; x++ {
+			i := 4 * x
+			if min(row[i], row[i+1], row[i+2]) >= 248 {
+				solid = false
+				break
+			}
+		}
+		if solid && !inBand {
+			bands++
+			if bands == 2 {
+				return true
+			}
+		}
+		inBand = solid
+	}
+	return false
 }
 
 type lineSpan struct {

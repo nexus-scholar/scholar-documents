@@ -28,11 +28,14 @@ func bitmap(p uintptr, width, height int) ([]byte, error) {
 	runtime.KeepAlive(buf)
 	return buf, nil
 }
+
 func (d *Document) Render(n int) (image.Image, error) { return d.render(n, nil, 800) }
+
+const defaultHighlightWidth = 800
 
 // RenderHighlight verifies the locator against the source before drawing it.
 func (d *Document) RenderHighlight(loc Locator) (image.Image, error) {
-	return d.RenderHighlightAtWidth(loc, 800)
+	return d.RenderHighlightAtWidth(loc, defaultHighlightWidth)
 }
 
 // RenderHighlightAtWidth renders the same verified source region at a chosen width.
@@ -61,12 +64,10 @@ func (d *Document) render(n int, region *Region, width int) (image.Image, error)
 	if native.pageSize(d.handle, int32(n-1), &size) == 0 || size.Width <= 0 || size.Height <= 0 {
 		return nil, errors.New("page dimensions unavailable")
 	}
-	if width < 1 || width > 2400 {
-		return nil, errors.New("render width exceeds limit")
-	}
-	w, h := width, int(float32(width)*size.Height/size.Width+0.5)
-	if h < 1 || h > 10000 {
-		return nil, errors.New("page dimensions exceed limit")
+	w := width
+	h, e := renderHeight(size, w)
+	if e != nil {
+		return nil, e
 	}
 	buf, e := bitmap(p, w, h)
 	if e != nil {
@@ -80,13 +81,9 @@ func (d *Document) render(n int, region *Region, width int) (image.Image, error)
 		im.Pix[i+3] = 255
 	}
 	if region != nil {
-		var x1, y1, x2, y2 int32
-		if pageToDevice(p, 0, 0, int32(w), int32(h), 0, region.Left, region.Bottom, &x1, &y1) == 0 || pageToDevice(p, 0, 0, int32(w), int32(h), 0, region.Right, region.Top, &x2, &y2) == 0 {
-			return nil, errors.New("highlight transform failed")
-		}
-		r := image.Rect(int(x1), int(y1), int(x2), int(y2)).Canon().Intersect(im.Bounds())
-		if r.Empty() {
-			return nil, errors.New("highlight outside page")
+		r, err := highlightPixels(p, *region, w, h)
+		if err != nil {
+			return nil, err
 		}
 		red := color.RGBA{255, 0, 0, 255}
 		for x := r.Min.X; x < r.Max.X; x++ {
@@ -102,6 +99,31 @@ func (d *Document) render(n int, region *Region, width int) (image.Image, error)
 		return nil, err
 	}
 	return im, nil
+}
+
+// Use the same size and coordinate rounding when checking a proposed
+// highlight and when rendering it on reopen.
+func renderHeight(size pageSize, width int) (int, error) {
+	if width < 1 || width > 2400 {
+		return 0, errors.New("render width exceeds limit")
+	}
+	h := int(float32(width)*size.Height/size.Width + 0.5)
+	if h < 1 || h > 10000 {
+		return 0, errors.New("page dimensions exceed limit")
+	}
+	return h, nil
+}
+
+func highlightPixels(p uintptr, region Region, w, h int) (image.Rectangle, error) {
+	var x1, y1, x2, y2 int32
+	if pageToDevice(p, 0, 0, int32(w), int32(h), 0, region.Left, region.Bottom, &x1, &y1) == 0 || pageToDevice(p, 0, 0, int32(w), int32(h), 0, region.Right, region.Top, &x2, &y2) == 0 {
+		return image.Rectangle{}, errors.New("highlight transform failed")
+	}
+	r := image.Rect(int(x1), int(y1), int(x2), int(y2)).Canon().Intersect(image.Rect(0, 0, w, h))
+	if r.Empty() {
+		return image.Rectangle{}, errors.New("highlight outside page")
+	}
+	return r, nil
 }
 
 type character struct {
