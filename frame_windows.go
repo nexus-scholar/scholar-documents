@@ -130,7 +130,13 @@ func (d *Document) Project(f *PageFrame, loc VisualLocator) (image.Rectangle, er
 		return image.Rectangle{}, err
 	}
 	defer native.closePage(p)
-	if loc.Schema != visualLocatorSchema || loc.Digest != f.digest || loc.EngineDigest != f.engine ||
+	if loc.Schema != visualLocatorSchema {
+		return image.Rectangle{}, errors.New("invalid visual locator schema")
+	}
+	if loc.Digest != f.digest {
+		return image.Rectangle{}, ErrSourceChanged
+	}
+	if loc.EngineDigest != f.engine ||
 		loc.Page != f.info.Page || loc.CropBox != f.info.Bounds || loc.Rotation != f.info.Rotation || !validVisualRegion(loc.Region, f.info.Bounds) {
 		return image.Rectangle{}, errors.New("visual locator does not match page frame")
 	}

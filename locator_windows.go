@@ -103,48 +103,20 @@ func (d *Document) validateLocator(loc Locator) error {
 	}
 	return d.checkSource()
 }
+
+// Reopen checks the saved source span and verifies it can render at the
+// default width. It never searches for a substitute. For an image from an
+// already open document, call RenderHighlight directly.
 func Reopen(path string, loc Locator) (Locator, error) {
-	digest, e := hashSource(path)
-	if e != nil {
-		return Locator{}, e
-	}
-	if digest != loc.Digest {
-		return Locator{}, errors.New("source changed")
-	}
-	d, e := Open(path)
-	if e != nil {
-		return Locator{}, e
+	// Check the digest of the actual bounded snapshot before loading PDFium.
+	// RenderHighlight verifies the page metadata, range and current file again.
+	d, err := openContext(context.Background(), path, &loc.Digest)
+	if err != nil {
+		return Locator{}, err
 	}
 	defer d.Close()
-	if d.digest != loc.Digest {
-		return Locator{}, errors.New("source changed")
-	}
-	if loc.EngineDigest != engineDigest || loc.FilterRevision != filterRevision {
-		return Locator{}, errors.New("locator engine or filter changed")
-	}
-	lock.Lock()
-	p, metaErr := d.page(loc.Page)
-	if metaErr == nil {
-		var crop Region
-		var rotation int
-		crop, rotation, metaErr = pageMetadata(p)
-		native.closePage(p)
-		if metaErr == nil && (crop != loc.CropBox || rotation != loc.Rotation) {
-			metaErr = errors.New("locator page geometry changed")
-		}
-	}
-	lock.Unlock()
-	if metaErr != nil {
-		return Locator{}, metaErr
-	}
-	if loc.Page < 1 || loc.Page > d.PageCount() || loc.Text == "" || loc.Region.Right <= loc.Region.Left || loc.Region.Top <= loc.Region.Bottom {
-		return Locator{}, errors.New("invalid saved locator")
-	}
-	if e = d.validateLocator(loc); e != nil {
-		return Locator{}, e
-	}
-	if _, e = d.render(loc.Page, &loc.Region, 800); e != nil {
-		return Locator{}, e
+	if _, err = d.RenderHighlight(loc); err != nil {
+		return Locator{}, err
 	}
 	return loc, nil
 }

@@ -5,6 +5,7 @@ package documents
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -138,6 +139,20 @@ func TestPageFrameRejectsStaleOrForeign(t *testing.T) {
 			t.Fatal("bad rectangle", bad)
 		}
 	}
+	// A newly opened replacement can have the same page geometry and ink.
+	replacement := openClipFixture(t, append(data, ' '))
+	_, changed, err := replacement.RenderPageAtWidth(1, 801)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, e := replacement.Project(changed, loc); !errors.Is(e, ErrSourceChanged) || !got.Empty() {
+		t.Fatal("projecting onto different bytes", got, e)
+	}
+	wrongEngine := loc
+	wrongEngine.EngineDigest[0] ^= 1
+	if _, e := d.Project(f, wrongEngine); e == nil || errors.Is(e, ErrSourceChanged) {
+		t.Fatal("engine mismatch classified as changed bytes", e)
+	}
 	copyFrame := *f
 	other := openClipFixture(t, data)
 	_, foreign, err := other.RenderPageAtWidth(1, 801)
@@ -172,7 +187,7 @@ func TestPageFrameRejectsStaleOrForeign(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, e := d.Project(next, loc); e == nil {
+	if _, e := d.Project(next, loc); e == nil || errors.Is(e, ErrSourceChanged) {
 		t.Fatal("identical second page substituted")
 	}
 	if _, e := d.MarkPixels(f, rect); e == nil {
@@ -184,14 +199,14 @@ func TestPageFrameRejectsStaleOrForeign(t *testing.T) {
 	if err := os.WriteFile(d.path, append(data, ' '), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, e := d.MarkPixels(next, rect); e == nil {
+	if _, e := d.MarkPixels(next, rect); !errors.Is(e, ErrSourceChanged) {
 		t.Fatal("replaced file")
 	}
 	loc.Page = 2
-	if _, e := d.Project(next, loc); e == nil {
+	if _, e := d.Project(next, loc); !errors.Is(e, ErrSourceChanged) {
 		t.Fatal("changed source")
 	}
-	if _, frame, e := d.RenderPageAtWidth(2, 801); e == nil || frame != nil {
+	if _, frame, e := d.RenderPageAtWidth(2, 801); !errors.Is(e, ErrSourceChanged) || frame != nil {
 		t.Fatal("rendered replaced PDF")
 	}
 	other.Close()

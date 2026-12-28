@@ -38,7 +38,7 @@ func (d *Document) RenderHighlight(loc Locator) (image.Image, error) {
 // RenderHighlightAtWidth renders the same verified source region at a chosen width.
 func (d *Document) RenderHighlightAtWidth(loc Locator, width int) (image.Image, error) {
 	if loc.Digest != d.digest {
-		return nil, errors.New("source changed")
+		return nil, ErrSourceChanged
 	}
 	if loc.EngineDigest != engineDigest || loc.FilterRevision != filterRevision {
 		return nil, errors.New("locator engine or filter changed")

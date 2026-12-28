@@ -13,6 +13,9 @@ import (
 
 // Region uses PDFium page coordinates in native user-space units, with the origin at the bottom left.
 type Region struct{ Left, Bottom, Right, Top float64 }
+
+// Locator binds a filtered character range to a PDF version and physical page.
+// Persist the whole record. Its ordinal and processing history are informational.
 type Locator struct {
 	Digest            [32]byte
 	Page              int
@@ -99,6 +102,10 @@ var ErrDamaged = errors.New("damaged PDF")
 // ErrResourceLimit identifies input that exceeds a documented safety bound.
 var ErrResourceLimit = errors.New("resource limit exceeded")
 
+// ErrSourceChanged indicates a detected byte mismatch. Restore the original
+// version or search the new document again. Other read errors remain distinct.
+var ErrSourceChanged = errors.New("source changed")
+
 // ErrEngineUnavailable identifies a missing or incompatible PDFium library.
 var ErrEngineUnavailable = errors.New("PDFium unavailable")
 var errPageLoad = errors.New("page load failed")
@@ -121,6 +128,9 @@ type PageInfo struct {
 	LabelAvailable                  bool
 	LabelIssue                      string
 }
+
+// Document owns pinned bytes and a native handle. Use Open and defer Close.
+// Do not copy the value, construct a zero value or rely on finalization.
 type Document struct {
 	path   string
 	data   []byte
