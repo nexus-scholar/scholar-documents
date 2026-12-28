@@ -61,11 +61,13 @@ func TestAssayLiterals(t *testing.T) {
 
 func TestAssayRejectsEquationsAndProse(t *testing.T) {
 	for name, rows := range map[string][][]string{
-		"steps":       {{"f0\\(x\\)", "= 1x + 2", "\\(1\\)"}, {"f1\\(x\\)", "= 2x + 3", "\\(2\\)"}, {"f2\\(x\\)", "= 3x + 4", "\\(3\\)"}},
-		"named steps": {{"Stage", "Equation", "Index"}, {"Line 1", "x=2", "1"}, {"Line 2", "x=4", "2"}, {"Line 3", "x=6", "3"}},
-		"algebra":     {{"Input", "Result"}, {"x=2", "= 2 + 5"}, {"x=3", "= 3 + 5"}, {"x=4", "= 4 + 5"}},
-		"prose":       {{"Treatment", "Notes"}, {"Group A", "12 participants"}, {"Group B", "14 participants"}, {"Group C", "21 participants"}},
-		"unheaded":    {{"slope=1", "3", "4"}, {"slope=2", "4", "5"}, {"slope=3", "5", "6"}},
+		"steps":         {{"f0\\(x\\)", "= 1x + 2", "\\(1\\)"}, {"f1\\(x\\)", "= 2x + 3", "\\(2\\)"}, {"f2\\(x\\)", "= 3x + 4", "\\(3\\)"}},
+		"indexed steps": {{"Stage", "Equation", "Index"}, {"Line 1", "xy=2", "1"}, {"Line 2", "xy=4", "2"}, {"Line 3", "xy=6", "3"}},
+		"counter":       {{"Stage", "Equation", "Order"}, {"Line 1", "xy=2", "7"}, {"Line 2", "xy=4", "8"}, {"Line 3", "xy=6", "9"}},
+		"named steps":   {{"Stage", "Equation", "Index"}, {"Line 1", "x=2", "1"}, {"Line 2", "x=4", "2"}, {"Line 3", "x=6", "3"}},
+		"algebra":       {{"Input", "Result"}, {"x=2", "= 2 + 5"}, {"x=3", "= 3 + 5"}, {"x=4", "= 4 + 5"}},
+		"prose":         {{"Treatment", "Notes"}, {"Group A", "12 participants"}, {"Group B", "14 participants"}, {"Group C", "21 participants"}},
+		"unheaded":      {{"slope=1", "3", "4"}, {"slope=2", "4", "5"}, {"slope=3", "5", "6"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, ruled := range []bool{false, true} {
@@ -125,5 +127,46 @@ func TestAssayUnsupportedLiterals(t *testing.T) {
 		if _, _, ok := reading(v); ok {
 			t.Errorf("accepted %q", v)
 		}
+	}
+}
+
+func TestAssayRowUnitAgreement(t *testing.T) {
+	for _, ruled := range []bool{false, true} {
+		for _, u := range []string{"mg", "kg", "other"} {
+			rows := [][]string{{"Parameter", "Value", "Unit"}, {"Mass \\(" + u + "\\)", "-1.25", "mg"}, {"Pressure", "2.1e-3", "kPa"}, {"Temperature", "23.7", "K"}}
+			out, err := measurementDoc(t, assayTable(rows, ruled)).SuggestTables(t.Context(), 3)
+			if err != nil || len(out.Tables) != 1 {
+				t.Fatalf("lost region (%s) %v", u, err)
+			}
+			cells := out.Tables[0].Cells
+			if u == "mg" {
+				if len(cells) != 12 || cells[4].RowHeader != 4 || cells[4].UnitCell != 6 || cells[3].Text != "Mass (mg)" || cells[5].Text != "mg" {
+					t.Errorf("lost matching label %d", len(cells))
+				}
+			} else if len(cells) != 0 {
+				t.Errorf("unsafe row unit %s, %d cells", u, len(cells))
+			}
+		}
+	}
+}
+
+func TestAssayShortBodyNeedsVisibleRule(t *testing.T) {
+	rows := [][]string{{"Sample", "Mass \\(mg\\)", "Flux"}, {"Plot 12", "-0.234 mg", "3.6e-8 W"}, {"Plot 14", "12.1 mg", "+0.150 W"}}
+	stream := contextRows(rows, []int{32, 112, 202}, 228, 18)
+	rule := ".5 w 24 223 m 275 223 l S Q\n"
+	for name, s := range map[string]string{"visible": "q " + rule, "white": "q 1 G " + rule, "covered": "q " + rule + "q 1 g 23 222 253 2 re f Q\n", "absent": ""} {
+		t.Run(name, func(t *testing.T) {
+			out, err := measurementDoc(t, s+stream).SuggestTables(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "visible" {
+				if len(out.Tables) != 1 || len(out.Tables[0].Cells) != 9 {
+					t.Fatal("visible separator lost")
+				}
+			} else if len(out.Tables) != 0 {
+				t.Fatal("used unsupported separator")
+			}
+		})
 	}
 }

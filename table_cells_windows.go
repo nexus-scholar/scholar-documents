@@ -185,7 +185,7 @@ func (a cellPaint) check(ctx context.Context, p uintptr, size pageSize) (bool, e
 		if err = ctx.Err(); err != nil {
 			return false, err
 		}
-		if a.separator.Right > a.separator.Left && !paintedSeparator(p, w, h, a.separator, orig) {
+		if a.separator.Right > a.separator.Left && !paintedSeparator(p, w, h, a.separator, orig, 0) {
 			return false, nil
 		}
 		if !gridGlyphsPainted(p, w, h, a.boxes, orig, alone) {
@@ -261,7 +261,43 @@ func (a cellPaint) allowDividers(p uintptr, w, h int, orig, alone []byte) bool {
 	return true
 }
 
-func paintedSeparator(p uintptr, w, h int, b Region, pixels []byte) bool {
+// Local two-row bodies rely on a spanning heading rule. A path alone
+// can be white, clipped or covered. Check the rendered evidence before
+// offering even a region, allowing one short join between segments.
+func shortBodySupported(ctx context.Context, p uintptr, size pageSize, loc VisualLocator, b bodyBounds, lines []tableLine, rules []tableRule) (bool, error) {
+	left, right := b.x+3, b.u-3 // undo localBodies' horizontal padding
+	var divider Region
+	for _, r := range rules {
+		if r.y > lines[0].y && r.y < lines[1].y && r.l <= left+1 && r.r >= right-1 {
+			y := loc.CropBox.Top - r.y
+			divider = Region{loc.CropBox.Left + max(left, r.l), y, loc.CropBox.Left + min(right, r.r), y}
+			break
+		}
+	}
+	if divider.Right <= divider.Left {
+		return false, nil
+	}
+	for _, w := range []int{800, 1600} {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		h := int(float32(w)*size.Height/size.Width + .5)
+		if h < 1 || h > 4000 {
+			return false, nil
+		}
+		orig, err := bitmap(p, w, h)
+		if err != nil {
+			return false, err
+		}
+		gap := int(3*float64(w)/(loc.CropBox.Right-loc.CropBox.Left) + .5)
+		if !paintedSeparator(p, w, h, divider, orig, gap) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func paintedSeparator(p uintptr, w, h int, b Region, pixels []byte, maxGap int) bool {
 	var left, right, y, unused int32
 	if pageToDevice(p, 0, 0, int32(w), int32(h), 0, b.Left, b.Top, &left, &y) == 0 ||
 		pageToDevice(p, 0, 0, int32(w), int32(h), 0, b.Right, b.Top, &right, &unused) == 0 || left < 0 || left >= right || right > int32(w) {
@@ -269,14 +305,21 @@ func paintedSeparator(p uintptr, w, h int, b Region, pixels []byte) bool {
 	}
 	for row := max(0, int(y)-1); row <= min(h-1, int(y)+1); row++ {
 		full := true
+		gap := 0
+		resumed := false
 		for x := int(left); x < int(right); x++ {
 			k := 4 * (row*w + x)
 			if pixels[k] >= 230 || pixels[k+1] >= 230 || pixels[k+2] >= 230 {
-				full = false
-				break
+				gap++
+				if resumed || gap > maxGap || x == int(left) {
+					full = false
+					break
+				}
+			} else if gap > 0 {
+				resumed = true
 			}
 		}
-		if full {
+		if full && (gap == 0 || resumed) {
 			return true
 		}
 	}

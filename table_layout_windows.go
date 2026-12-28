@@ -102,6 +102,21 @@ func labelValueUnit(row tableLine, data inspectedPage) bool {
 	return ok && unit == "" && simpleUnit.MatchString(row.fields[2].literal(data))
 }
 
+// Keep the region even if the row label conflicts with the unit column.
+// A parenthesized suffix must be unambiguous and match exactly.
+func rowUnitAgrees(label, unit string) bool {
+	if strings.ContainsAny(label, "()") {
+		_, suffix, ok := strings.Cut(label, "(")
+		return ok && strings.HasSuffix(suffix, ")") && strings.TrimSpace(strings.TrimSuffix(suffix, ")")) == unit
+	}
+	words := strings.Fields(label)
+	if len(words) > 1 {
+		last := words[len(words)-1]
+		return !simpleUnit.MatchString(last) || last == unit
+	}
+	return true
+}
+
 // Reject duplicate headers, unmatched parenthesized units and inconsistent
 // column suffixes. A missing unit stays absent even when the header has one.
 func compatibleHeadings(lines []tableLine, data inspectedPage) bool {
@@ -121,7 +136,7 @@ func compatibleHeadings(lines []tableLine, data inspectedPage) bool {
 		}
 		if col == 2 && hasUnitColumn(lines[0], data) {
 			for _, row := range lines[1:] {
-				if !labelValueUnit(row, data) {
+				if !labelValueUnit(row, data) || !rowUnitAgrees(row.fields[0].literal(data), row.fields[2].literal(data)) {
 					return false
 				}
 			}

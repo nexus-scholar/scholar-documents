@@ -132,10 +132,20 @@ func (d *Document) SuggestTables(ctx context.Context, page int) (out TableSugges
 			t.Kind = "whitespace"
 		}
 
+		lines := tableLines(gs, b)
+		if t.Kind == "whitespace" && len(lines) == 3 {
+			ok, e := shortBodySupported(ctx, p, size, loc, b, lines, rules)
+			if e != nil {
+				return TableSuggestions{}, e
+			}
+			if !ok {
+				continue
+			}
+		}
 		if neighbor || t.Kind == "whitespace" && adjacentText(gs, b) {
 			t.Reason = "nearby text may change the header or row interpretation"
 		} else {
-			lines := tableLines(gs, b)
+
 			if t.Kind == "rule-pair" {
 				if n := leadingContext(lines, b, data); n > 0 {
 					// Only narrow the cell inspection area. Keep the context in t.Source.
