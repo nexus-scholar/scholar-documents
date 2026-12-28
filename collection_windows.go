@@ -72,6 +72,10 @@ func (r CollectionResult) RetryPaths() []string {
 // depth-first folder order. Identical bytes share a single extraction.
 // ErrPartial retains usable files. Cancellation discards all matches.
 func SearchCollection(ctx context.Context, query string, paths []string, opts CollectionOptions) (CollectionResult, error) {
+	return runCollection(ctx, query, paths, opts, nil)
+}
+
+func runCollection(ctx context.Context, query string, paths []string, opts CollectionOptions, rank *rankScan) (CollectionResult, error) {
 	if ctx == nil {
 		return CollectionResult{}, errors.New("nil context")
 	}
@@ -85,7 +89,7 @@ func SearchCollection(ctx context.Context, query string, paths []string, opts Co
 	defer cancel()
 	files, roots := collectInputs(ctx, paths, opts.Recursive)
 	r := CollectionResult{Query: query, Files: files, Documents: []CollectionDocument{}}
-	budget := collectionBudget{progress: opts.Progress, pages: 4096, matches: 8192, indices: 1 << 20, issues: 8192}
+	budget := collectionBudget{rank: rank, progress: opts.Progress, pages: 4096, matches: 8192, indices: 1 << 20, issues: 8192}
 	remaining := int64(4 << 30)
 	byDigest := map[[32]byte]int{}
 	for i := range files {
@@ -111,12 +115,18 @@ func SearchCollection(ctx context.Context, query string, paths []string, opts Co
 		if ctx.Err() != nil {
 			break
 		}
+		if rank != nil {
+			rank.current = rankDocument{}
+		}
 		doc, status, why := searchFile(ctx, f.Path, digest, query, &budget)
 		if ctx.Err() != nil {
 			break
 		}
 		f.Status, f.Reason = status, why
 		if doc != nil {
+			if rank != nil {
+				rank.documents[digest] = rank.current
+			}
 			r.Documents = append(r.Documents, *doc)
 			f.Document = len(r.Documents)
 			byDigest[digest] = i
@@ -138,6 +148,10 @@ func SearchCollection(ctx context.Context, query string, paths []string, opts Co
 		}
 	}
 	r.compact()
+	// Only verified groups may contribute to passage statistics.
+	if rank != nil && ctx.Err() == nil {
+		rank.score(ctx, &r)
+	}
 	if err := ctx.Err(); err != nil {
 		r.Documents = []CollectionDocument{}
 		r.retryRoots = roots
@@ -195,6 +209,7 @@ func collectionDigest(path string, remaining *int64) ([32]byte, error) {
 }
 
 type collectionBudget struct {
+	rank                            *rankScan
 	pages, matches, indices, issues int
 	progress                        chan<- CollectionProgress
 	file                            int

@@ -8,6 +8,8 @@ Developers can build the example with `go build -o doc-a1.exe ./cmd/doc-a1`, the
 
 For multiple files and folders, see [collection search](../../collection.md) for selection, retry, cancellation and JSON output.
 
+To rank passages across local papers and reopen a matched word, try the [keyword ranking example](../../ranking.md).
+
 For numbered references, [follow a citation](../../citations.md) from a collection hit to two source highlights.
 
 For a manually marked region, including an image-only page, run `doc-a1.exe mark <pdf> <physical-page> <left> <bottom> <right> <top> <region.json>`, then `doc-a1.exe reopen-region <pdf> <region.json> <highlight.png> [width]` in a new process. Coordinates are PDF page user-space units with a bottom-left origin and must lie inside the effective page bounds. The saved region binds source bytes, page, engine, crop and rotation. It contains no transcription and its editable fields do not authenticate the selector. Visually check the resulting highlight.

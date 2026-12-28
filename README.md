@@ -14,6 +14,8 @@ This source release is for developers evaluating the PDF workflow. It requires a
 
 To search several files or a folder offline, try the [collection example](collection.md). Identical copies share matches while retaining their own paths. Review file outcomes and retry incomplete selections.
 
+[Rank passages by keyword](ranking.md) when words may appear in a different order. Inspect the matching terms and reopen an individual occurrence on its original page.
+
 [Follow a numbered citation](citations.md) from a passage to its suggested bibliography entry. Reopen the exact marker and entry opening on their original pages to check the association.
 
 The Go library supports page ranges, cancellation and partial results. Check `Complete` before interpreting a search. On `ErrPartial`, usable matches remain available. Inspect `Failures` for pages that failed and `Issues` for possible omissions on processed pages. A missing match on an incomplete search cannot establish absence. Scans may have no searchable text.
@@ -24,7 +26,7 @@ A matching locator links text to a PDF. It cannot prove who selected the passage
 
 ## Requirements and limits
 
-Use Go 1.27.5 and the Windows x64 PDFium build identified in the [example](cmd/doc-a1/README.md). Search is exact and case-sensitive. The library exposes raw and filtered text, physical page numbers, saved locations and page-level errors.
+Use Go 1.27.5 and the Windows x64 PDFium build identified in the [example](cmd/doc-a1/README.md). Literal search is exact and case-sensitive. Optional keyword ranking compares lowercase tokens. The library exposes raw and filtered text, physical page numbers, saved locations and page-level errors.
 
 See the [release notes](https://github.com/nexus-scholar/scholar-documents/releases) for the evaluation scope and known limitations.
 
