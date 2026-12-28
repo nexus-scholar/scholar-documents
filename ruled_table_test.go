@@ -5,6 +5,7 @@ package documents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"os"
 	"path/filepath"
@@ -149,5 +150,30 @@ func TestRuledGridPartialCoverage(t *testing.T) {
 	out, err := d.SuggestRuledTable(context.Background(), 1)
 	if !errors.Is(err, ErrPartial) || len(out.Issues) == 0 || len(out.Cells) != 0 {
 		t.Fatalf("partial %+v %v", out, err)
+	}
+}
+
+func TestRuledGridShortControl(t *testing.T) {
+	var body strings.Builder
+	rows := [][2]string{{"Group one climate data", "Recorded at eastern sites"}, {"Group two rainfall data", "Reported for inland sites"}, {"Group three salinity data", "Detected in coastal sites"}}
+	for i, row := range rows {
+		fmt.Fprintf(&body, "BT /F1 9 Tf 30 %d Td (%s) Tj ET\nBT /F1 9 Tf 165 %d Td (%s) Tj ET\n", 220-14*i, row[0], 220-14*i, row[1])
+	}
+	grid := "q 0.5 w 25 185 250 46 re 150 185 m 150 231 l 25 199 m 275 199 l 25 213 m 275 213 l S Q\n"
+	b := []byte(strings.ReplaceAll(string(fixturePDFWithStream(false, "20 20 280 280", grid+body.String())), "/Rotate 90", "/Rotate 0 "))
+	d := openClipFixture(t, b)
+	out, err := d.SuggestRuledTable(context.Background(), 3)
+	if err != nil || len(out.Cells) != 6 || out.Cells[3].Text != rows[1][1] {
+		t.Fatalf("short grid: %+v %v", out, err)
+	}
+}
+
+func TestRuledGridEmptyAbstains(t *testing.T) {
+	grid := "q 1 w 25 100 250 150 re 150 100 m 150 250 l 25 150 m 275 150 l 25 200 m 275 200 l S Q\n"
+	b := []byte(strings.ReplaceAll(string(fixturePDFWithStream(false, "20 20 280 280", grid)), "/Rotate 90", "/Rotate 0 "))
+	d := openClipFixture(t, b)
+	out, err := d.SuggestRuledTable(context.Background(), 3)
+	if err != nil || len(out.Cells) != 0 || !strings.Contains(out.Reason, "no extracted") {
+		t.Fatalf("empty grid: %+v %v", out, err)
 	}
 }

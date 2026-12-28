@@ -95,7 +95,7 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 		i := (y*w + x) * 4
 		return pixels[i] < 100 && pixels[i+1] < 100 && pixels[i+2] < 100
 	}
-	// A line must span at least a quarter of the page. Cluster adjacent pixels.
+	// Require a continuous dark run of at least a tenth of the page.
 	candidates := func(horizontal bool) []int {
 		n, span := w, h
 		if horizontal {
@@ -104,7 +104,7 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 		var out []int
 		start := -1
 		for a := 0; a <= n; a++ {
-			count := 0
+			run, longest := 0, 0
 			if a < n {
 				for b := 0; b < span; b++ {
 					x, y := a, b
@@ -112,11 +112,14 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 						x, y = b, a
 					}
 					if dark(x, y) {
-						count++
+						run++
+						longest = max(longest, run)
+					} else {
+						run = 0
 					}
 				}
 			}
-			hit := a < n && count*4 >= span
+			hit := a < n && longest*10 >= span
 			if hit && start < 0 {
 				start = a
 			}
@@ -164,8 +167,9 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 		}
 	}
 	lastCell := -1
-	var pending string
+	var pending []rune
 	objects := make([]uintptr, len(cells))
+	text := make([]strings.Builder, len(cells))
 	for i, r := range data.text {
 		if i%256 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -184,9 +188,9 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 				return out, nil
 			}
 			if r == ' ' || r == '\t' {
-				pending += string(r)
+				pending = append(pending, r)
 			} else {
-				pending = ""
+				pending = nil
 				lastCell = -1
 			}
 			continue
@@ -217,20 +221,23 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 			objects[matches] = c.object
 		}
 		if lastCell == matches {
-			cells[matches].Text += pending
+			text[matches].WriteString(string(pending))
 		}
-		pending = ""
+		pending = nil
 		lastCell = matches
-		cells[matches].Text += string(r)
+		text[matches].WriteRune(r)
 	}
+	nonempty := false
 	for i := range cells {
-		cells[i].Text = strings.TrimSpace(cells[i].Text)
+		cells[i].Text = strings.TrimSpace(text[i].String())
+		nonempty = nonempty || cells[i].Text != ""
 		if !validVisualRegion(cells[i].Source.Region, crop) || math.IsNaN(cells[i].Source.Region.Left) {
 			return RuledTable{}, errors.New("invalid cell geometry")
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return RuledTable{}, err
+	if !nonempty {
+		out.Reason = "grid has no extracted cell text"
+		return out, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return RuledTable{}, err
