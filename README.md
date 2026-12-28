@@ -2,7 +2,7 @@
 
 Scholar Documents helps researchers return to the page behind a quotation. Search a local scientific PDF, save the exact passage and reopen the highlighted region to check the source.
 
-**v0.2.0 development preview** · Windows x64 · Go library and command-line example
+**Development preview** · Windows x64 · Go library and command-line example
 
 This source release is for developers evaluating the PDF workflow. It requires a separately supplied PDFium DLL. A graphical reader, installer and bundled runtime are outside this release.
 
@@ -12,7 +12,7 @@ This source release is for developers evaluating the PDF workflow. It requires a
 2. Save the second occurrence. The locator records the source fingerprint, physical page, character positions, surrounding text, geometry and extraction details.
 3. Close the program. Reopen the saved passage in a new process and compare the highlighted page with the text. Changes to the source bytes invalidate the locator.
 
-The Go library also supports page ranges, cancellation and partial results. Inspect coverage and warnings before interpreting a search. Scans can have no searchable text, and complex clipping or unusual glyphs can hide or distort a match.
+The Go library supports page ranges, cancellation and partial results. Check `Complete` before interpreting a search. On `ErrPartial`, usable matches remain available. Inspect `Failures` for pages that failed and `Issues` for possible omissions on processed pages. A missing match on an incomplete search cannot establish absence. Scans may have no searchable text.
 
 The development API also supports saving a manually marked page rectangle and reopening it as a highlight, including on image-only pages. See the [Windows example](cmd/doc-a1/README.md) for coordinates and limitations.
 

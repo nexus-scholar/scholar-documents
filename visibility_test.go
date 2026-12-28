@@ -2,6 +2,7 @@ package documents
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,7 +25,7 @@ func TestPartiallyClippedVisiblePrefixIsUncertain(t *testing.T) {
 	}
 	defer doc.Close()
 	prefix, err := doc.Search("hidden")
-	if err != nil || len(prefix.Matches) != 1 {
+	if !errors.Is(err, ErrPartial) || len(prefix.Matches) != 1 || prefix.Complete || len(prefix.Failures) != 0 {
 		t.Fatalf("visible prefix unavailable: %v", err)
 	}
 	for _, m := range prefix.Matches {
@@ -61,12 +62,12 @@ func TestRectangularPartialClipExcludesInvisibleSuffix(t *testing.T) {
 	}
 	defer doc.Close()
 	visible, err := doc.Search("hidden")
-	if err != nil || len(visible.Matches) != 1 {
+	if !errors.Is(err, ErrPartial) || len(visible.Matches) != 1 {
 		t.Fatalf("visible prefix: %v", err)
 	}
 	invisible, err := doc.Search("999")
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrPartial) || invisible.Complete || len(invisible.Failures) != 0 || len(invisible.Issues) == 0 {
+		t.Fatalf("missing clip uncertainty: %+v %v", invisible.Issues, err)
 	}
 	if len(invisible.Matches) != 0 {
 		t.Fatalf("fully clipped suffix returned %d matches", len(invisible.Matches))
@@ -153,11 +154,11 @@ func TestTransformedRectangularClips(t *testing.T) {
 			}
 			defer doc.Close()
 			prefix, err := doc.Search("hidden")
-			if err != nil || len(prefix.Matches) != 1 {
+			if !errors.Is(err, ErrPartial) || len(prefix.Matches) != 1 {
 				t.Fatalf("visible prefix: %v", err)
 			}
 			suffix, err := doc.Search("999")
-			if err != nil || len(suffix.Matches) != 0 {
+			if !errors.Is(err, ErrPartial) || len(suffix.Matches) != 0 {
 				t.Fatalf("clipped suffix: %v", err)
 			}
 			if _, err = Reopen(p, prefix.Matches[0]); err != nil {
