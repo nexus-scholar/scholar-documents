@@ -24,4 +24,4 @@ Use Go 1.27.5 and the Windows x64 PDFium build identified in the [example](cmd/d
 
 See the [release notes](https://github.com/nexus-scholar/scholar-documents/releases) for the evaluation scope and known limitations.
 
-Experimental [ruled table suggestions](ruled-tables.md) expose source-linked candidate cells for limited simple grids. Review all values and associations on the original page.
+Experimental Go APIs suggest [table regions and measurements](table-review.md) on partially ruled or borderless pages and [cells in complete grids](ruled-tables.md). Check each value and its headers on the original page.
