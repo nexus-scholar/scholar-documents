@@ -34,6 +34,20 @@ func (v *inventory) add(i int, path, status, why string) {
 }
 
 func sourceInfo(path string) (os.FileInfo, error) {
+	// os.Lstat checks only the final component. Walk absolute, cleaned
+	// local paths from the volume outward so even an explicitly selected
+	// descendant of a junction is rejected before inspecting its target.
+	for i := len(filepath.VolumeName(path)) + 1; i < len(path); i++ {
+		if os.IsPathSeparator(path[i]) {
+			if _, err := componentInfo(path[:i]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return componentInfo(path)
+}
+
+func componentInfo(path string) (os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err

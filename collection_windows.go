@@ -112,6 +112,9 @@ func SearchCollection(ctx context.Context, query string, paths []string, opts Co
 			break
 		}
 		doc, status, why := searchFile(ctx, f.Path, digest, query, &budget)
+		if ctx.Err() != nil {
+			break
+		}
 		f.Status, f.Reason = status, why
 		if doc != nil {
 			r.Documents = append(r.Documents, *doc)
@@ -210,14 +213,16 @@ func (b *collectionBudget) notify(page int) {
 func searchFile(ctx context.Context, path string, digest [32]byte, query string, b *collectionBudget) (*CollectionDocument, string, string) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	d, err := openContext(ctx, path)
+	d, err := openContext(ctx, path, &digest)
 	if err != nil {
+		// A path or source verification failure says nothing about another
+		// copy. Only propagate byte-specific PDF failures to later aliases.
+		if !errors.Is(err, ErrDamaged) && !errors.Is(err, ErrUnsupported) && !errors.Is(err, ErrPasswordRequired) {
+			return nil, "failed", err.Error()
+		}
 		return &CollectionDocument{Digest: digest}, "failed", err.Error()
 	}
 	defer d.Close()
-	if d.digest != digest {
-		return nil, "failed", "source changed before search"
-	}
 	pages := d.PageCount()
 	if pages > 1024 || pages > b.pages {
 		return &CollectionDocument{Digest: digest}, "failed", "collection page limit exceeded"
@@ -228,8 +233,12 @@ func searchFile(ctx context.Context, path string, digest [32]byte, query string,
 	switch {
 	case errors.Is(err, ErrPartial):
 		return doc, "partial", err.Error()
-	case err != nil:
+	case errors.Is(err, ErrAllPagesFailed):
 		return doc, "failed", err.Error()
+	case err != nil:
+		// No validated search result exists, so a surviving copy must
+		// perform its own search.
+		return nil, "failed", err.Error()
 	default:
 		return doc, "complete", ""
 	}

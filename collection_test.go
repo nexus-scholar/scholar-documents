@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -280,5 +281,69 @@ func TestCollectionDirectoryLoop(t *testing.T) {
 	r, err := SearchCollection(t.Context(), "stable", []string{dir}, CollectionOptions{Recursive: true})
 	if !errors.Is(err, ErrPartial) || len(r.Files) != 2 || r.Files[1].Status != "skipped" || !reflect.DeepEqual(r.RetryPaths(), []string{link}) {
 		t.Fatal("loop was followed or silently skipped", err)
+	}
+}
+
+func TestCollectionSourceFailureIsLocal(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	b := collectionFixture(t, t.TempDir(), "copy.pdf", fixturePDF())
+	load := native.loadPage
+	defer func() { native.loadPage = load }()
+	changed := false
+	native.loadPage = func(h uintptr, i int32) uintptr {
+		if !changed {
+			changed = true
+			if err := os.WriteFile(a, []byte("replaced"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return load(h, i)
+	}
+	r, err := SearchCollection(t.Context(), "stable result", []string{a, b, b}, CollectionOptions{})
+	if !errors.Is(err, ErrPartial) || r.Complete || len(r.Files) != 3 || len(r.Documents) != 1 || r.Files[0].Status != "failed" || r.Files[0].Document != 0 || r.Files[1].Status != "complete" || r.Files[1].Document != 1 || r.Files[2].Document != 1 || len(r.Documents[0].Matches) != 2 || !reflect.DeepEqual(r.RetryPaths(), []string{a}) {
+		t.Fatalf("source failure affected surviving copies: %v, statuses %s/%s/%s", err, r.Files[0].Status, r.Files[1].Status, r.Files[2].Status)
+	}
+	if _, err := Reopen(b, r.Documents[0].Matches[1]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCollectionRechecksAncestor(t *testing.T) {
+	first, _ := recoveryFixture(t)
+	dir := t.TempDir()
+	path := collectionFixture(t, dir, "source/nested/first.pdf", fixturePDF())
+	next := collectionFixture(t, dir, "next.pdf", fixturePDFWithInheritedBounds(true))
+	original, moved := filepath.Join(dir, "source"), filepath.Join(dir, "moved")
+	load := native.loadPage
+	defer func() { native.loadPage = load }()
+	calls := 0
+	native.loadPage = func(h uintptr, i int32) uintptr {
+		calls++
+		if calls == 4 {
+			if err := os.Rename(original, moved); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:DOC_LINK -Target $env:DOC_TARGET -ErrorAction Stop | Out-Null")
+			cmd.Env = append(os.Environ(), "DOC_LINK="+original, "DOC_TARGET="+moved)
+			if b, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("create junction: %v %s", err, b)
+			}
+		}
+		return load(h, i)
+	}
+	r, err := SearchCollection(t.Context(), "stable", []string{first, path, next}, CollectionOptions{})
+	if !errors.Is(err, ErrPartial) || r.Files[1].Document != 0 || len(r.Documents) != 2 || !reflect.DeepEqual(r.RetryPaths(), []string{path}) {
+		t.Fatal("revalidation followed a new ancestor junction", err)
+	}
+}
+
+func TestCollectionChangedBeforeOpenCannotPoisonDigest(t *testing.T) {
+	p, d := recoveryFixture(t)
+	if err := os.WriteFile(p, []byte("not a pdf"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, status, _ := searchFile(t.Context(), p, d.digest, "stable", &collectionBudget{pages: 3})
+	if doc != nil || status != "failed" {
+		t.Fatal("assigned replacement format failure to the original digest")
 	}
 }
