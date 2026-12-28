@@ -177,3 +177,129 @@ func TestRuledGridEmptyAbstains(t *testing.T) {
 		t.Fatalf("empty grid: %+v %v", out, err)
 	}
 }
+
+func ruledValueFixture(t *testing.T, value, overlay string) *Document {
+	t.Helper()
+	const grid = "q 1 w 25 100 250 150 re 150 100 m 150 250 l 25 150 m 275 150 l 25 200 m 275 200 l S Q\n"
+	stream := grid + "BT /F1 10 Tf 165 170 Td (" + value + ") Tj ET " + overlay + "\n"
+	b := fixturePDFWithStream(false, "20 20 280 280", stream)
+	return openClipFixture(t, []byte(strings.ReplaceAll(string(b), "/Rotate 90", "/Rotate 0 ")))
+}
+
+func TestRuledGridSignPaint(t *testing.T) {
+	for _, covered := range []bool{false, true} {
+		overlay := ""
+		if covered {
+			overlay = "1 g 164 169 4 12 re f"
+		}
+		d := ruledValueFixture(t, "-12.5 mg", overlay)
+		out, err := d.SuggestRuledTable(context.Background(), 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := d.page(3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer native.closePage(p)
+		for _, w := range []int{800, 1600} {
+			pix, err := bitmap(p, w, w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Independent windows from the authored sign and digit positions in the crop.
+			sign, digits := 0, 0
+			for y := 99 * w / 260; y < 111*w/260; y++ {
+				for x := 144 * w / 260; x < 175*w/260; x++ {
+					if pix[4*(y*w+x)] < 240 {
+						if x < 148*w/260 {
+							sign++
+						} else {
+							digits++
+						}
+					}
+				}
+			}
+			t.Logf("width %d covered %t sign pixels %d, remaining ink %d", w, covered, sign, digits)
+			if (sign == 0) != covered || digits == 0 {
+				t.Fatal("invalid visibility control")
+			}
+		}
+		if covered {
+			if len(out.Cells) != 0 || out.PageText != "" || out.Reason == "" || out.PageSource.Page != 3 {
+				t.Fatalf("covered sign: %+v", out)
+			}
+		} else if len(out.Cells) != 6 || out.Cells[3].Text != "-12.5 mg" {
+			t.Fatalf("visible sign: %+v", out)
+		}
+	}
+}
+
+func TestRuledGridUnsupportedInterior(t *testing.T) {
+	for _, tc := range []struct{ name, value, overlay string }{
+		{"divider", "-12.5 mg", "0.5 w 210 150 m 210 170 l S"},
+		{"decimal", "-12.5 mg", "1 g 179.5 169 2.5 3 re f"},
+		{"partial plus", "+12.5 mg", "1 g 167 173.5 2 2 re f"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := ruledValueFixture(t, tc.value, tc.overlay)
+			out, err := d.SuggestRuledTable(context.Background(), 3)
+			if err != nil || len(out.Cells) != 0 || out.Reason == "" {
+				t.Fatalf("ambiguous interior: %+v %v", out, err)
+			}
+		})
+	}
+}
+
+func TestRuledGridPaintInterruption(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		cancelAt int
+	}{
+		{"cancel isolated render", 2}, {"cancel high resolution", 3}, {"disable fails", 0}, {"restore fails", 0},
+	} {
+		mode := tc.mode
+		t.Run(mode, func(t *testing.T) {
+			d := ruledValueFixture(t, "-12.5 mg", "1 g 10 10 2 2 re f")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			render, set := native.renderBitmap, native.setActive
+			defer func() { native.renderBitmap, native.setActive = render, set }()
+			renders, disabled, restored := 0, 0, 0
+			native.renderBitmap = func(b, p uintptr, x, y, w, h, r, f int32) {
+				render(b, p, x, y, w, h, r, f)
+				renders++
+				if renders == tc.cancelAt {
+					cancel()
+				}
+			}
+			native.setActive = func(obj uintptr, on int32) int32 {
+				if on == 0 {
+					if mode == "disable fails" && disabled == 1 {
+						return 0
+					}
+					disabled++
+				} else {
+					restored++
+				}
+				ok := set(obj, on)
+				if mode == "restore fails" && on == 1 && restored == 1 {
+					return 0
+				}
+				return ok
+			}
+			out, err := d.SuggestRuledTable(ctx, 3)
+			if err == nil || !reflect.DeepEqual(out, RuledTable{}) || disabled == 0 || disabled != restored {
+				t.Fatalf("err=%v, results=%d, disabled=%d, restored=%d", err, len(out.Cells), disabled, restored)
+			}
+			if tc.cancelAt > 0 && (!errors.Is(err, context.Canceled) || renders != tc.cancelAt) {
+				t.Fatalf("cancellation: %v after %d renders", err, renders)
+			}
+			native.renderBitmap, native.setActive = render, set
+			retry, err := d.SuggestRuledTable(context.Background(), 3)
+			if err != nil || len(retry.Cells) != 6 || retry.Cells[3].Text != "-12.5 mg" {
+				t.Fatalf("retry: %v %s", err, retry.Reason)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@
 package documents
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
@@ -79,7 +80,7 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 		return RuledTable{}, errors.New("page dimensions unavailable")
 	}
 	const w = 800
-	h := int(float64(w)*float64(size.Height)/float64(size.Width) + .5)
+	h := int(float32(w)*size.Height/size.Width + .5)
 	if h < 1 || h > 2000 {
 		out.Reason = "page dimensions unsupported"
 		return out, nil
@@ -170,6 +171,9 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 	var pending []rune
 	objects := make([]uintptr, len(cells))
 	text := make([]strings.Builder, len(cells))
+	const maxGridGlyphs = 8192
+	var glyphs []Region
+	keep := make(map[uintptr]bool)
 	for i, r := range data.text {
 		if i%256 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -213,6 +217,15 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 			out.Reason = "text crosses a grid boundary"
 			return out, nil
 		}
+		if r > 32 {
+			if len(glyphs) >= maxGridGlyphs || c.uncertain || data.objects[c.object] || c.object == 0 || native.renderMode(c.object) != 0 {
+				out.PageText = ""
+				out.Reason = "unsupported cell text visibility"
+				return out, nil
+			}
+			keep[c.object] = true
+			glyphs = append(glyphs, b)
+		}
 		if objects[matches] != 0 && c.object != 0 && objects[matches] != c.object {
 			out.Reason = "multiple text objects in a cell"
 			return out, nil
@@ -242,7 +255,145 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 	if err := ctx.Err(); err != nil {
 		return RuledTable{}, err
 	}
+	ok, err := checkGridPaint(ctx, p, size, xs, ys, glyphs, keep, pixels)
+	if err != nil {
+		return RuledTable{}, err
+	}
+	if !ok {
+		out.PageText = ""
+		out.Reason = "cell paint or interior rules could not be confirmed"
+		return out, nil
+	}
 	out.Cells = cells
 	out.Reason = "unverified grid and associations; inspect the source"
 	return out, nil
+}
+
+// Compare the rendered grid to its cell text alone on white. This deliberately
+// excludes shaded cells, extra marks and overlays. A match supports review,
+// but cannot establish Unicode accuracy or prove individual glyph identity.
+func checkGridPaint(ctx context.Context, p uintptr, size pageSize, xs, ys []int, glyphs []Region, keep map[uintptr]bool, original []byte) (bool, error) {
+	n := native.pageObjectCount(p)
+	if n < 1 || n > 4096 || len(glyphs) == 0 {
+		return false, nil
+	}
+	var hide []uintptr
+	for i := int32(0); i < n; i++ {
+		obj := native.pageObject(p, i)
+		if obj == 0 {
+			return false, nil
+		}
+		if !keep[obj] {
+			hide = append(hide, obj)
+		}
+	}
+	for _, scale := range []int{1, 2} {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		width := 800 * scale
+		height := int(float32(width)*size.Height/size.Width + .5)
+		if height < 1 || height > 4000 {
+			return false, nil
+		}
+		if scale != 1 {
+			var err error
+			original, err = bitmap(p, width, height)
+			if err != nil {
+				return false, err
+			}
+		}
+		alone, err := cellTextRaster(ctx, p, width, height, hide)
+		if err != nil {
+			return false, err
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		// Ignore a narrow band around the detected rule centers. Check
+		// glyphs separately, including any that extend into this band.
+		inset := 3 * scale
+		for row := 1; row < len(ys); row++ {
+			for col := 1; col < len(xs); col++ {
+				x0, x1 := xs[col-1]*scale+inset, xs[col]*scale-inset
+				y0, y1 := ys[row-1]*scale+inset, ys[row]*scale-inset
+				if x0 >= x1 || y0 >= y1 {
+					return false, nil
+				}
+				for y := y0; y < y1; y++ {
+					start, end := (y*width+x0)*4, (y*width+x1)*4
+					if !bytes.Equal(original[start:end], alone[start:end]) {
+						return false, nil
+					}
+				}
+			}
+		}
+		if !gridGlyphsPainted(p, width, height, glyphs, original, alone) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// Require matching ink even where a projected box overlaps the rule band.
+// Limit the total work for overlapping boxes to one raster per scale.
+func gridGlyphsPainted(p uintptr, width, height int, glyphs []Region, original, alone []byte) bool {
+	budget := width * height
+	for _, b := range glyphs {
+		var left, top, right, bottom int32
+		if pageToDevice(p, 0, 0, int32(width), int32(height), 0, b.Left, b.Top, &left, &top) == 0 ||
+			pageToDevice(p, 0, 0, int32(width), int32(height), 0, b.Right, b.Bottom, &right, &bottom) == 0 {
+			return false
+		}
+		x0, y0, x1, y1 := int(left), int(top), int(right), int(bottom)
+		if x0 < 0 || y0 < 0 || x1 > width || y1 > height || x0 >= x1 || y0 >= y1 {
+			return false
+		}
+		budget -= (x1 - x0) * (y1 - y0)
+		if budget < 0 {
+			return false
+		}
+		ink := false
+		for y := y0; y < y1; y++ {
+			start, end := (y*width+x0)*4, (y*width+x1)*4
+			if !bytes.Equal(original[start:end], alone[start:end]) {
+				return false
+			}
+			for x := x0; x < x1; x++ {
+				i := (y*width + x) * 4
+				if alone[i] < 240 || alone[i+1] < 240 || alone[i+2] < 240 {
+					ink = true
+					break
+				}
+			}
+		}
+		if !ink {
+			return false
+		}
+	}
+	return true
+}
+
+func cellTextRaster(ctx context.Context, p uintptr, w, h int, hide []uintptr) (pixels []byte, err error) {
+	disabled := 0
+	defer func() {
+		for _, obj := range hide[:disabled] {
+			if native.setActive(obj, 1) == 0 {
+				pixels, err = nil, errors.New("could not restore page after cell paint check")
+			}
+		}
+	}()
+	for _, obj := range hide {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if native.setActive(obj, 0) == 0 {
+			return nil, errors.New("could not isolate cell text")
+		}
+		disabled++
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return bitmap(p, w, h)
 }
