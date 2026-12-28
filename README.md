@@ -14,7 +14,7 @@ This source release is for developers evaluating the PDF workflow. It requires a
 
 The Go library also supports page ranges, cancellation and partial results. Inspect coverage and warnings before interpreting a search. Scans can have no searchable text, and complex clipping or unusual glyphs can hide or distort a match.
 
-Text outside the visible crop is filtered conservatively. Text near crop boundaries can remain uncertain, so check it on the rendered page. Earlier saved text locators are rechecked against the current filter when reopened.
+Text outside the visible crop is filtered conservatively. Text near crop boundaries can remain uncertain, so check it on the rendered page. The current filter is v7. Saved v6 text locators are revalidated when reopened; older revisions are unsupported.
 
 The development API also supports saving a manually marked page rectangle and reopening it as a highlight, including on image-only pages. See the [Windows example](cmd/doc-a1/README.md) for coordinates and limitations.
 
