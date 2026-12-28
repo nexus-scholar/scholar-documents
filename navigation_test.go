@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -228,5 +229,142 @@ func TestNavigationHeight(t *testing.T) {
 	r, e := d.NavigatePage(t.Context(), 3)
 	if e != nil || len(r.Lines) != 0 || len(r.Order) > 0 || r.OrderReason == "" || r.Info.HeightPageUnits < 3400 {
 		t.Fatal("over-height page", e)
+	}
+}
+
+func TestNavigationCompetingCaptionDirections(t *testing.T) {
+	img := "q 130 0 0 78 81 135 cm /Im1 Do Q\n"
+	above := navText(81, 221, 8, "Figure 1. Upper panel")
+	below := navText(81, 118, 8, "Figure 2. Lower panel")
+	for _, tc := range []struct {
+		name, stream string
+		want         int
+		ambiguous    bool
+	}{
+		{"unique", img + below, 1, false},
+		{"above only", img + above, 0, false},
+		{"opposite sides", img + above + below, 0, true},
+		{"other column", img + navText(220, 221, 8, "Fig. 1. Plot") + below, 2, false},
+		{"between images", img + "q 130 0 0 68 81 39 cm /Im1 Do Q\n" + below, 0, true},
+		{"spans two captions", img + navText(81, 118, 8, "Fig. 2. West. Fig. 3. East."), 0, true},
+		{"intervening material", img + navText(81, 130, 6, "Body text between") + below, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := navFixture(t, tc.stream)
+			r, e := d.NavigatePage(t.Context(), 3)
+			if e != nil || len(r.Figures) == 0 {
+				t.Fatal(e)
+			}
+			for _, f := range r.Figures {
+				if f.Caption != tc.want || f.Reason == "" || tc.ambiguous && !strings.Contains(f.Reason, "ambiguous") {
+					t.Errorf("link %d %q", f.Caption, f.Reason)
+				}
+				if _, e := d.RenderRegionAtWidth(f.Source, 800); e != nil {
+					t.Fatal(e)
+				}
+			}
+		})
+	}
+}
+
+func TestNavigationDetachedMaterial(t *testing.T) {
+	for name, extra := range map[string]string{
+		"numbered footnote": navText(31, 40, 6, "1 An observation below both columns."),
+		"rules below prose": "q .6 w 26 74 m 274 74 l 26 96 m 274 96 l S Q\n",
+		"outside crop":      navText(8, 26, 6, "**"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := navFixture(t, navColumns()+extra)
+			r, e := d.NavigatePage(t.Context(), 3)
+			if e != nil || len(r.Order) != 8 {
+				t.Fatalf("wanted eight prose lines, got %d (%s), %v", len(r.Order), r.OrderReason, e)
+			}
+			for _, n := range r.Order {
+				if r.Lines[n-1].Source.Region.Bottom < 180 {
+					t.Fatal("non-body line in order")
+				}
+			}
+			for _, l := range r.Lines {
+				if _, e := Reopen(d.path, l.Source); e != nil {
+					t.Fatal("bad locator", e)
+				}
+			}
+		})
+	}
+}
+
+func TestNavigationAdjacentCaptionColumn(t *testing.T) {
+	// The upper image overlaps the tail of the label, but the label starts
+	// in a different column. A horizontal intersection alone is insufficient.
+	d := navFixture(t, "q 110 0 0 70 144 132 cm /Im1 Do Q\n"+navText(61, 117, 8, "Figure 1. Example with a long description"))
+	r, e := d.NavigatePage(t.Context(), 3)
+	if e != nil || len(r.Figures) != 1 || r.Figures[0].Caption != 0 {
+		t.Fatal("offset label associated by intersection alone", e)
+	}
+}
+
+func TestNavigationRulesEnclosingBody(t *testing.T) {
+	d := navFixture(t, navColumns()+"q .6 w 24 245 m 275 245 l 24 184 m 275 184 l S Q\n")
+	r, e := d.NavigatePage(t.Context(), 3)
+	if e != nil || len(r.Order) > 0 {
+		t.Fatal("grid boundary ignored", e)
+	}
+}
+
+func TestNavigationOuterRulesAndDivider(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra string
+		want        int
+	}{
+		{"margin rules", "q .6 w 24 260 m 275 260 l 24 42 m 275 42 l S Q\n", 8},
+		{"spanning break", navText(100, 211, 7, "2. Measurements across groups"), 0},
+		{"inside and outside", "q .6 w 24 210 m 275 210 l 24 42 m 275 42 l S Q\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := navFixture(t, navColumns()+tc.extra)
+			r, err := d.NavigatePage(t.Context(), 3)
+			if err != nil || len(r.Order) != tc.want {
+				t.Fatalf("order=%v reason=%s err=%v", r.Order, r.OrderReason, err)
+			}
+		})
+	}
+}
+
+func TestNavigationScriptBoundaries(t *testing.T) {
+	d := navFixture(t, navColumns())
+	r, e := d.NavigatePage(t.Context(), 3)
+	if e != nil || len(r.Order) != 8 {
+		t.Fatal("control", e)
+	}
+	for _, tc := range []struct {
+		name, txt string
+		box       Region
+		want      int
+	}{
+		{"running header", "عنوان", Region{30, 255, 70, 262}, 8},
+		{"inside prose", "عنوان", Region{30, 210, 70, 216}, 0},
+		{"near body", "عنوان", Region{30, 240, 70, 247}, 0},
+		{"direction control", "\u202e", Region{30, 211, 70, 217}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := r
+			page.Lines = append(slices.Clone(r.Lines), NavigationLine{Kind: "text", Source: Locator{Text: tc.txt, Region: tc.box}})
+			order, _, why := page.columns()
+			if len(order) != tc.want || slices.Contains(order, len(page.Lines)) {
+				t.Fatalf("order=%v reason=%s", order, why)
+			}
+		})
+	}
+}
+
+func TestNavigationOutOfCropMargins(t *testing.T) {
+	crop := Region{20, 20, 280, 280}
+	if !detachedMarginBox(Region{10, 22, 18, 26}, crop) {
+		t.Fatal("missed disjoint margin")
+	}
+	for _, b := range []Region{{10, 22, 24, 26}, {10, 95, 16, 100}, {22, 28, 22, 30}, {22, 26, 29, 33}} {
+		if detachedMarginBox(b, crop) {
+			t.Fatal("ignored cropped, interior or degenerate geometry", b)
+		}
 	}
 }

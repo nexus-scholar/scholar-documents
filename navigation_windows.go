@@ -128,7 +128,7 @@ func (d *Document) NavigatePage(ctx context.Context, page int) (out PageNavigati
 			if e != nil {
 				return out, e
 			}
-			if crossingRules(pixels, 800) {
+			if out.crossingRules(pixels, 800, order) {
 				why = "possible ruled table or graphic across the gutter"
 				order = nil
 			}

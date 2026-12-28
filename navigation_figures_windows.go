@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"regexp"
 
 	"github.com/ebitengine/purego"
 )
@@ -90,6 +92,11 @@ func (out *PageNavigation) findFigures(ctx context.Context, p uintptr, h int) er
 	return nil
 }
 
+var figureLabel = regexp.MustCompile("(?i)\\b(?:fig[.]?|figure) +[a-z]?[0-9]+")
+
+// A label above an image can disqualify an association, but it never
+// establishes one. Count competitors before deciding on direction so a
+// single anchor between two figures cannot be assigned to either.
 func (out *PageNavigation) linkCaptions() {
 	matches := make([][]int, len(out.Figures))
 	uses := make([]int, len(out.Lines))
@@ -100,7 +107,7 @@ func (out *PageNavigation) linkCaptions() {
 				continue
 			}
 			c := l.Source.Region
-			gap := b.Bottom - c.Top
+			gap := max(b.Bottom-c.Top, c.Bottom-b.Top)
 			overlap := min(b.Right, c.Right) - max(b.Left, c.Left)
 			if gap >= 0 && gap <= 36 && overlap >= .5*min(b.Right-b.Left, c.Right-c.Left) {
 				matches[i] = append(matches[i], j)
@@ -118,6 +125,23 @@ func (out *PageNavigation) linkCaptions() {
 		default:
 			j := ids[0]
 			b, c := fig.Source.Region, out.Lines[j].Source.Region
+			if c.Bottom >= b.Top {
+				fig.Reason = "only an above-image anchor is available"
+				continue
+			}
+			if len(figureLabel.FindAllStringIndex(out.Lines[j].Source.Text, 2)) != 1 {
+				fig.Reason = "ambiguous figure labels in a single anchor"
+				continue
+			}
+			// Require a shared leading edge or center. Long labels extending
+			// from a neighboring column can overlap a different image.
+			h := c.Top - c.Bottom
+			left := math.Abs(c.Left - b.Left)
+			center := math.Abs(c.Left+c.Right-b.Left-b.Right) / 2
+			if min(left, center) > h || b.Bottom-c.Top > 2*h {
+				fig.Reason = "ambiguous caption alignment or distance"
+				continue
+			}
 			fig.Reason = "tentative caption anchor below image"
 			fig.Caption = j + 1
 			for _, l := range out.Lines {

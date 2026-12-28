@@ -59,6 +59,7 @@ func (out *PageNavigation) readLines(ctx context.Context, p uintptr, h int, data
 	start, end := -1, 0
 	var prev Region
 	var skipped int
+	outside := false
 	flush := func() {
 		if start < 0 {
 			return
@@ -101,12 +102,13 @@ func (out *PageNavigation) readLines(ctx context.Context, p uintptr, h int, data
 		if unicode.IsSpace(r) {
 			continue
 		}
-		if unicode.IsLetter(r) && !unicode.In(r, unicode.Latin, unicode.Greek) {
-			out.OrderReason = "unsupported script or reading direction"
-		}
 		b := data.chars[data.indexes[i]].box
 		if !validVisualRegion(b, out.Info.Bounds) {
 			flush()
+			if detachedMarginBox(b, out.Info.Bounds) {
+				outside = true
+				continue
+			}
 			skipped++
 			continue
 		}
@@ -128,6 +130,9 @@ func (out *PageNavigation) readLines(ctx context.Context, p uintptr, h int, data
 		}
 	}
 	flush()
+	if outside {
+		out.Warnings = append(out.Warnings, "Out-of-crop margin fragments excluded from navigation. Review the source.")
+	}
 	if skipped > 0 {
 		out.Warnings = append(out.Warnings, "Some text lacks usable source or highlight geometry and is excluded.")
 		out.OrderReason = "unavailable text geometry"
@@ -137,4 +142,14 @@ func (out *PageNavigation) readLines(ctx context.Context, p uintptr, h int, data
 	}
 	classifyLines(out.Lines)
 	return nil
+}
+
+// The existing order window excludes both page margins. An entirely
+// disjoint box there cannot support a locator or a column. A partially
+// cropped or degenerate box still blocks the order suggestion.
+func detachedMarginBox(b, crop Region) bool {
+	margin := (crop.Top - crop.Bottom) * marginFraction
+	return b.Left < b.Right && b.Bottom < b.Top &&
+		(b.Top < crop.Bottom+margin || b.Bottom > crop.Top-margin) &&
+		(b.Right <= crop.Left || b.Left >= crop.Right || b.Bottom >= crop.Top || b.Top <= crop.Bottom)
 }
