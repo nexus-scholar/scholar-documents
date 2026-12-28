@@ -303,3 +303,41 @@ func TestRuledGridPaintInterruption(t *testing.T) {
 		})
 	}
 }
+
+func TestRuledGridLocalizesSeparateRules(t *testing.T) {
+	const grid = "q 0.5 w 25 100 150 60 re 100 100 m 100 160 l 25 120 m 175 120 l 25 140 m 175 140 l S Q\n"
+	const value = "BT /F1 9 Tf 110 128 Td (-3.5 mg) Tj ET\n"
+	for _, tc := range []struct {
+		name, extra string
+		offer       bool
+	}{
+		{"page header and margin", "q 1 w 22 260 m 270 260 l 220 70 m 220 240 l S Q\n", true},
+		{"second grid", "q 1 0 0 1 0 90 cm " + grid + " Q\n", false},
+		{"extended vertical divider", "q 1 w 100 160 m 100 185 l S Q\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fixturePDFWithStream(false, "20 20 280 280", grid+value+tc.extra)
+			d := openClipFixture(t, []byte(strings.ReplaceAll(string(b), "/Rotate 90", "/Rotate 0 ")))
+			got, err := d.SuggestRuledTable(context.Background(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.offer {
+				if len(got.Cells) != 0 || got.Reason == "" {
+					t.Fatal("ambiguous grid offered")
+				}
+				return
+			}
+			if len(got.Cells) != 6 || got.Cells[3].Text != "-3.5 mg" {
+				t.Fatalf("expected signed value in localized grid: %s", got.Reason)
+			}
+			for _, w := range []int{800, 1600} {
+				im, err := d.RenderRegionAtWidth(got.Cells[3].Source, w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertVisualBox(t, im, image.Rect(80*w/260, 140*w/260, 155*w/260, 160*w/260))
+			}
+		})
+	}
+}

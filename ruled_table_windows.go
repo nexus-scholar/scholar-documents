@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -92,66 +93,10 @@ func (d *Document) SuggestRuledTable(ctx context.Context, page int) (result Rule
 	if err = ctx.Err(); err != nil {
 		return RuledTable{}, err
 	}
-	dark := func(x, y int) bool {
-		i := (y*w + x) * 4
-		return pixels[i] < 100 && pixels[i+1] < 100 && pixels[i+2] < 100
-	}
-	// Require a continuous dark run of at least a tenth of the page.
-	candidates := func(horizontal bool) []int {
-		n, span := w, h
-		if horizontal {
-			n, span = h, w
-		}
-		var out []int
-		start := -1
-		for a := 0; a <= n; a++ {
-			run, longest := 0, 0
-			if a < n {
-				for b := 0; b < span; b++ {
-					x, y := a, b
-					if horizontal {
-						x, y = b, a
-					}
-					if dark(x, y) {
-						run++
-						longest = max(longest, run)
-					} else {
-						run = 0
-					}
-				}
-			}
-			hit := a < n && longest*10 >= span
-			if hit && start < 0 {
-				start = a
-			}
-			if !hit && start >= 0 {
-				out = append(out, (start+a-1)/2)
-				start = -1
-			}
-		}
-		return out
-	}
-	xs, ys := candidates(false), candidates(true)
-	if len(xs) < 3 || len(ys) < 3 || len(xs) > 16 || len(ys) > 32 {
+	xs, ys := locateRuledGrid(pixels, w, h)
+	if len(xs) == 0 {
 		out.Reason = "no unique complete ruled grid"
 		return out, nil
-	}
-	// Every proposed rule must be dark continuously between outer intersections.
-	for _, y := range ys {
-		for x := xs[0]; x <= xs[len(xs)-1]; x++ {
-			if !dark(x, y) {
-				out.Reason = "broken horizontal rule"
-				return out, nil
-			}
-		}
-	}
-	for _, x := range xs {
-		for y := ys[0]; y <= ys[len(ys)-1]; y++ {
-			if !dark(x, y) {
-				out.Reason = "broken vertical rule"
-				return out, nil
-			}
-		}
 	}
 	// PDFium maps the visible unrotated crop onto this bitmap. Confirm corners.
 	var x0, y0, x1, y1 int32
@@ -396,4 +341,104 @@ func cellTextRaster(ctx context.Context, p uintptr, w, h int, hide []uintptr) (p
 		return nil, err
 	}
 	return bitmap(p, w, h)
+}
+
+// A rule is a contiguous ink run projected onto its center line at width 800.
+// Retaining both endpoints keeps page headers and distant rules out of a grid.
+type gridRule struct{ at, start, end int }
+
+func gridRules(pixels []byte, w, h int, horizontal bool) []gridRule {
+	n, span, minimum := w, h, 24
+	if horizontal {
+		n, span, minimum = h, w, 80
+	}
+	var rules []gridRule
+	for a := 0; a < n; a++ {
+		start := -1
+		for b := 0; b <= span; b++ {
+			if b < span {
+				x, y := a, b
+				if horizontal {
+					x, y = b, a
+				}
+				i := 4 * (y*w + x)
+				if pixels[i] < 200 && pixels[i+1] < 200 && pixels[i+2] < 200 {
+					if start < 0 {
+						start = b
+					}
+					continue
+				}
+			}
+			if start >= 0 && b-start >= minimum {
+				if len(rules) >= 1024 {
+					return nil
+				}
+				rules = append(rules, gridRule{a, start, b - 1})
+			}
+			start = -1
+		}
+	}
+	return rules
+}
+
+func nearRule(a, b int) bool { return a >= b-3 && a <= b+3 }
+
+// Find rules that reach both sides of the proposed rectangle. Collapse
+// adjacent pixels from one stroke. Reject strokes running through a corner
+// or past the opposite boundary rather than returning a portion of a grid.
+func gridAxis(rules []gridRule, first, last, lo, hi int) []int {
+	var axis []int
+	start, end := -1, -1
+	for _, r := range rules {
+		if r.at < first-3 || r.at > last+3 || r.start > lo+3 || r.end < hi-3 {
+			continue
+		}
+		if !nearRule(r.start, lo) || !nearRule(r.end, hi) {
+			return nil
+		}
+		if start < 0 || r.at > end+1 {
+			if start >= 0 {
+				axis = append(axis, (start+end)/2)
+			}
+			start = r.at
+		}
+		end = r.at
+	}
+	if start >= 0 {
+		axis = append(axis, (start+end)/2)
+	}
+	if len(axis) < 3 || !nearRule(axis[0], first) || !nearRule(axis[len(axis)-1], last) {
+		return nil
+	}
+	return axis
+}
+
+func locateRuledGrid(pixels []byte, w, h int) ([]int, []int) {
+	rows, cols := gridRules(pixels, w, h, true), gridRules(pixels, w, h, false)
+	var xs, ys []int
+	attempts := 0
+	for _, top := range rows {
+		for _, left := range cols {
+			if !nearRule(left.at, top.start) || !nearRule(top.at, left.start) {
+				continue
+			}
+			attempts++
+			if attempts > 256 {
+				return nil, nil
+			}
+			x := gridAxis(cols, top.start, top.end, top.at, left.end)
+			if len(x) == 0 || len(x) > 16 {
+				continue
+			}
+			y := gridAxis(rows, top.at, left.end, top.start, top.end)
+			if len(y) == 0 || len(y) > 32 {
+				continue
+			}
+			if xs != nil && (!slices.Equal(xs, x) || !slices.Equal(ys, y)) {
+				return nil, nil
+			}
+			xs, ys = x, y
+		}
+	}
+	return xs, ys
 }
