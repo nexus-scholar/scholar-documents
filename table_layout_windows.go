@@ -55,14 +55,24 @@ func tableLines(gs []layoutGlyph, bounds bodyBounds) []tableLine {
 }
 
 // Recognize a narrow literal grammar, without parsing a number or applying
-// a unit conversion. A separated exponent, error bar or footnote needs review.
+// a unit conversion. A separated exponent or footnote needs review.
 var measurementLiteral = regexp.MustCompile("^[+−-]?(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)(?:[eE][+−-]?[0-9]+)?(?: ?([%a-zA-Zµμ°Ω/]+[23]?))?$")
 
 // This is a transcription guard, not a parser for arbitrary physical units.
 // Keep the exact spelling. Never convert quantities or choose between units.
-var simpleUnit = regexp.MustCompile("^(?:%|°[CF]|[kMGTcdmunµμp]?(?:g|m[23]?|s|L|l|W|V|A|N|J|K|Pa|Hz|mol|Ω)|min|h)(?:/[kcdmunµμ]?(?:g|m[23]?|s|L|l|h|mol))?$")
+var simpleUnit = regexp.MustCompile("^(?:%|C|cycles?|°[CF]|[kMGTcdmunµμp]?(?:g|m[23]?|s|L|l|W|V|A|N|J|K|Pa|Hz|mol|Ω)|min|h)(?:/[kcdmunµμ]?(?:g|m[23]?|s|L|l|h|mol))?$")
 
 func measurementUnit(s string) (string, bool) {
+	for _, marker := range []string{" +/- ", " ± "} {
+		if base, radius, ok := strings.Cut(s, marker); ok {
+			m := measurementLiteral.FindStringSubmatch(base)
+			if m == nil || m[1] != "" || radius == "" || strings.ContainsAny(radius[:1], "+-") || strings.HasPrefix(radius, "−") {
+				return "", false
+			}
+			s = radius
+			break
+		}
+	}
 	m := measurementLiteral.FindStringSubmatch(s)
 	if m == nil {
 		return "", false
@@ -95,6 +105,9 @@ func labelValueUnit(row tableLine, data inspectedPage) bool {
 // Reject duplicate headers, unmatched parenthesized units and inconsistent
 // column suffixes. A missing unit stays absent even when the header has one.
 func compatibleHeadings(lines []tableLine, data inspectedPage) bool {
+	if !supportedAssignments(lines, data) {
+		return false
+	}
 	seen := map[string]bool{}
 	for col, f := range lines[0].fields {
 		header := f.literal(data)
@@ -139,7 +152,7 @@ func compatibleHeadings(lines []tableLine, data inspectedPage) bool {
 		}
 		unit := ""
 		for i, row := range lines[1:] {
-			next, ok := measurementUnit(row.fields[col].literal(data))
+			_, next, ok := reading(row.fields[col].literal(data))
 			if !ok || i > 0 && unit != next || expected != "" && next != "" && expected != next {
 				return false
 			}
@@ -230,12 +243,12 @@ func headerLine(l tableLine, data inspectedPage) bool {
 }
 
 func measureLine(l tableLine, data inspectedPage) bool {
-	if len(l.fields) < 2 || len(l.fields) > 15 || !tableLabel(l.fields[0].literal(data)) {
+	if len(l.fields) < 2 || len(l.fields) > 15 || !sampleLabel(l.fields[0].literal(data)) {
 		return false
 	}
 	for _, f := range l.fields[1:] {
 		s := f.literal(data)
-		if _, ok := measurementUnit(s); !ok {
+		if _, _, ok := reading(s); !ok {
 			return false
 		}
 	}
@@ -301,13 +314,13 @@ func numericBand(l tableLine, data inspectedPage) bool {
 func dataRuns(line tableLine, data inspectedPage) [][2]int {
 	var runs [][2]int
 	for i := 0; i < len(line.fields)-1; {
-		if !tableLabel(line.fields[i].literal(data)) {
+		if !sampleLabel(line.fields[i].literal(data)) {
 			i++
 			continue
 		}
 		j := i + 1
 		for j < len(line.fields) {
-			if _, ok := measurementUnit(line.fields[j].literal(data)); !ok {
+			if _, _, ok := reading(line.fields[j].literal(data)); !ok {
 				break
 			}
 			j++
@@ -485,7 +498,7 @@ func tableBodies(gs []layoutGlyph, crop Region, data inspectedPage, paired []bod
 			if l.inside(p) < .95 {
 				continue
 			}
-			if surroundingProse(lines, p, l, data) {
+			if surroundingProse(lines, p, l, data) && leadingContext(tableLines(gs, p), p, data) == 0 {
 				split = true
 				break
 			}
@@ -506,7 +519,7 @@ func tableBodies(gs []layoutGlyph, crop Region, data inspectedPage, paired []bod
 	paired = keep
 	distinct := out[:0]
 	for _, b := range out {
-		if !touchesBody(b, paired) {
+		if !touchesBody(b, paired) && supportedAssignments(tableLines(gs, b), data) {
 			distinct = append(distinct, b)
 		}
 	}
@@ -540,7 +553,7 @@ func tableBodies(gs []layoutGlyph, crop Region, data inspectedPage, paired []bod
 		if b.x < 0 || b.u > page.u || b.y < 0 || b.v > page.v {
 			continue
 		}
-		if !touchesBody(b, paired) && !touchesBody(b, out) {
+		if supportedAssignments(lines[start:end], data) && !touchesBody(b, paired) && !touchesBody(b, out) {
 			out = append(out, b)
 			if len(out) > 16 {
 				return paired, out

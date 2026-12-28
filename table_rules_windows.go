@@ -259,7 +259,16 @@ func hasTableAnchors(ctx context.Context, rows []rowBand, b bodyBounds, budget *
 	if numericValues >= 2 {
 		proseOnly = false
 	}
-	if equationRows >= 2 && equationRows*2 >= len(groups) || narrativeRows >= 2 && narrativeRows*2 >= len(groups) {
+	if equationRows >= 2 && equationRows*2 >= len(groups) {
+		var glyphs []layoutGlyph
+		for _, row := range rows {
+			glyphs = append(glyphs, row.g...)
+		}
+		if !assignmentMatrix(tableLines(glyphs, b), data) {
+			return false
+		}
+	}
+	if narrativeRows >= 2 && narrativeRows*2 >= len(groups) {
 		return false
 	}
 	if proseOnly || len(groups) < 3 || float64(len(groups)) < float64(len(rows))*.48 || nums < 2 {
@@ -400,7 +409,20 @@ func pairedBodies(ctx context.Context, rules []tableRule, glyphs []layoutGlyph, 
 						} else {
 							prose = 0
 						}
-						if prose >= 3 {
+						if prose >= 3 && n == prose {
+							// A separator before the first headed row starts a new body.
+							// Do not absorb the paragraph between stacked tables.
+							for _, sep := range rules {
+								if sep.y > last && sep.y < g.y && math.Abs(sep.l-b.x) <= 4 && math.Abs(sep.r-b.u) <= 4 {
+									rows = nil
+									break
+								}
+							}
+							if rows == nil {
+								break
+							}
+						}
+						if prose >= 3 && n > prose {
 							at := rows[n-prose].y
 							rows = rows[:n-prose]
 							if len(rows) > 0 {

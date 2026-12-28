@@ -135,7 +135,15 @@ func (d *Document) SuggestTables(ctx context.Context, page int) (out TableSugges
 		if neighbor || t.Kind == "whitespace" && adjacentText(gs, b) {
 			t.Reason = "nearby text may change the header or row interpretation"
 		} else {
-			t.Cells, t.Reason, err = suggestMeasurements(ctx, p, size, loc, tableLines(gs, b), data, rules)
+			lines := tableLines(gs, b)
+			if t.Kind == "rule-pair" {
+				if n := leadingContext(lines, b, data); n > 0 {
+					// Only narrow the cell inspection area. Keep the context in t.Source.
+					loc.Region.Top = crop.Top - (lines[n-1].bottom+lines[n].top)/2
+					lines = lines[n:]
+				}
+			}
+			t.Cells, t.Reason, err = suggestMeasurements(ctx, p, size, loc, lines, data, rules)
 		}
 		if err != nil {
 			return TableSuggestions{}, err
