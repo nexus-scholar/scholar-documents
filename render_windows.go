@@ -61,30 +61,20 @@ func (d *Document) render(n int, region *Region, width int) (image.Image, error)
 	if native.pageSize(d.handle, int32(n-1), &size) == 0 || size.Width <= 0 || size.Height <= 0 {
 		return nil, errors.New("page dimensions unavailable")
 	}
-	if width < 1 || width > 2400 {
-		return nil, errors.New("render width exceeds limit")
-	}
-	w, h := width, int(float32(width)*size.Height/size.Width+0.5)
-	if h < 1 || h > 10000 {
-		return nil, errors.New("page dimensions exceed limit")
-	}
-	buf, e := bitmap(p, w, h)
+	dims, e := rasterSize(width, size)
 	if e != nil {
 		return nil, e
 	}
-	im := image.NewRGBA(image.Rect(0, 0, w, h))
-	for i := 0; i < len(buf); i += 4 {
-		im.Pix[i] = buf[i+2]
-		im.Pix[i+1] = buf[i+1]
-		im.Pix[i+2] = buf[i]
-		im.Pix[i+3] = 255
+	im, e := pageImage(p, dims)
+	if e != nil {
+		return nil, e
 	}
 	if region != nil {
-		var x1, y1, x2, y2 int32
-		if pageToDevice(p, 0, 0, int32(w), int32(h), 0, region.Left, region.Bottom, &x1, &y1) == 0 || pageToDevice(p, 0, 0, int32(w), int32(h), 0, region.Right, region.Top, &x2, &y2) == 0 {
-			return nil, errors.New("highlight transform failed")
+		r, err := projectBox(p, dims, *region)
+		if err != nil {
+			return nil, err
 		}
-		r := image.Rect(int(x1), int(y1), int(x2), int(y2)).Canon().Intersect(im.Bounds())
+		r = r.Intersect(im.Bounds())
 		if r.Empty() {
 			return nil, errors.New("highlight outside page")
 		}
@@ -102,6 +92,44 @@ func (d *Document) render(n int, region *Region, width int) (image.Image, error)
 		return nil, err
 	}
 	return im, nil
+}
+
+func rasterSize(width int, size pageSize) (image.Point, error) {
+	if width < 1 || width > 2400 {
+		return image.Point{}, errors.New("render width exceeds limit")
+	}
+	h := int(float32(width)*size.Height/size.Width + .5)
+	if h < 1 || h > 10000 {
+		return image.Point{}, errors.New("page dimensions exceed limit")
+	}
+	return image.Pt(width, h), nil
+}
+
+func pageImage(p uintptr, size image.Point) (*image.RGBA, error) {
+	w, h := size.X, size.Y
+	buf, e := bitmap(p, w, h)
+	if e != nil {
+		return nil, e
+	}
+	im := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := 0; i < len(buf); i += 4 {
+		im.Pix[i] = buf[i+2]
+		im.Pix[i+1] = buf[i+1]
+		im.Pix[i+2] = buf[i]
+		im.Pix[i+3] = 255
+	}
+	return im, nil
+}
+
+// PDFium already accounts for the page's intrinsic rotation and crop.
+// All device transforms use the same zero origin and extra rotation as bitmap.
+func projectBox(p uintptr, size image.Point, b Region) (image.Rectangle, error) {
+	var x1, y1, x2, y2 int32
+	w, h := int32(size.X), int32(size.Y)
+	if pageToDevice(p, 0, 0, w, h, 0, b.Left, b.Top, &x1, &y1) == 0 || pageToDevice(p, 0, 0, w, h, 0, b.Right, b.Bottom, &x2, &y2) == 0 {
+		return image.Rectangle{}, errors.New("highlight transform failed")
+	}
+	return image.Rect(int(x1), int(y1), int(x2), int(y2)), nil
 }
 
 type character struct {
