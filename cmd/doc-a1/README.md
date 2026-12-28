@@ -6,6 +6,8 @@ To create the synthetic fixture outside the repository, set `DOC_TEST_PDF` to th
 
 Developers can build the example with `go build -o doc-a1.exe ./cmd/doc-a1`, then put the tested `pdfium.dll` beside that executable. The built executable does not need Go, Python or Docker to run. Invoke `doc-a1.exe select <pdf> <phrase> <locator.json>` to save the second matching occurrence, then `doc-a1.exe reopen <pdf> <locator.json> <highlight.png>` in a new process to verify the document hash and render the stored region. The output path must be new. The command creates a temporary file and publishes it with an exclusive hard link, which requires hard-link support on the destination filesystem. The locator contains the selected text. Keep it and the rendered page private when processing real research material.
 
+For multiple files and folders, see [collection search](../../collection.md) for selection, retry, cancellation and JSON output.
+
 For a manually marked region, including an image-only page, run `doc-a1.exe mark <pdf> <physical-page> <left> <bottom> <right> <top> <region.json>`, then `doc-a1.exe reopen-region <pdf> <region.json> <highlight.png> [width]` in a new process. Coordinates are PDF page user-space units with a bottom-left origin and must lie inside the effective page bounds. The saved region binds source bytes, page, engine, crop and rotation. It contains no transcription and its editable fields do not authenticate the selector. Visually check the resulting highlight.
 
 The record is unauthenticated. Editing its page number to another page with the same bounds and rotation can produce a valid highlight on that other page. Keep the saved record trustworthy and check the page shown.

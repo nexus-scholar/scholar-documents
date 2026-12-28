@@ -1,0 +1,62 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"os/signal"
+
+	documents "github.com/nexus-scholar/scholar-documents"
+)
+
+func collectionCommand(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("collection", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	recursive := flags.Bool("recursive", false, "descend into subfolders")
+	save := flags.String("save", "", "new locator file")
+	file := flags.Int("file", 1, "one-based file position in the report")
+	match := flags.Int("match", 1, "one-based match within that file")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() < 2 || *file < 1 || *match < 1 || (*save == "" && (*file != 1 || *match != 1)) {
+		return errors.New("usage: doc-a1 collection [-recursive] [-save locator.json -file 1 -match 1] [--] <literal> <file-or-folder> ...")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	report, err := documents.SearchCollection(ctx, flags.Arg(0), flags.Args()[1:], documents.CollectionOptions{Recursive: *recursive})
+	if len(report.Files) == 0 {
+		return err
+	}
+	if e := json.NewEncoder(out).Encode(report); e != nil {
+		return e
+	}
+	if err != nil || *save == "" {
+		return err
+	}
+	if *file > len(report.Files) || report.Files[*file-1].Document == 0 {
+		return errors.New("selected file unavailable")
+	}
+	f := report.Files[*file-1]
+	matches := report.Documents[f.Document-1].Matches
+	if *match > len(matches) {
+		return errors.New("selected match unavailable")
+	}
+	loc, err := documents.Reopen(f.Path, matches[*match-1])
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(loc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return writeNew(*save, b)
+}

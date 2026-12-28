@@ -4,6 +4,7 @@ package documents
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -64,6 +65,13 @@ func initialize() error {
 }
 
 func Open(path string) (*Document, error) {
+	return openContext(context.Background(), path)
+}
+
+func openContext(ctx context.Context, path string) (*Document, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	b, err := readBounded(path)
 	if err != nil {
 		return nil, err
@@ -75,7 +83,9 @@ func Open(path string) (*Document, error) {
 	if !bytes.Contains(header, []byte("%PDF-")) {
 		return nil, fmt.Errorf("%w: PDF header missing", ErrUnsupported)
 	}
-	lock.Lock()
+	if err = acquireSearchLock(ctx); err != nil {
+		return nil, err
+	}
 	defer lock.Unlock()
 	if err = initialize(); err != nil {
 		return nil, err

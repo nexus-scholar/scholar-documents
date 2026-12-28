@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // SearchPages searches an inclusive one-based physical-page range.
@@ -60,17 +61,28 @@ func acquireSearchLock(ctx context.Context) error {
 }
 
 func (d *Document) search(ctx context.Context, query string, from, to int) (SearchResult, error) {
+	return d.searchBounded(ctx, query, from, to, nil)
+}
+
+func validateSearchQuery(query string) error {
+	if query == "" {
+		return errors.New("empty query")
+	}
+	if strings.ContainsRune(query, hiddenBoundary) {
+		return errors.New("query contains reserved hidden-content boundary")
+	}
+	if len(query) > 40000 || utf8.RuneCountInString(query) > 10000 {
+		return errors.New("query exceeds character limit")
+	}
+	return nil
+}
+
+func (d *Document) searchBounded(ctx context.Context, query string, from, to int, budget *collectionBudget) (SearchResult, error) {
 	searchInvocations.Add(1)
 	var result SearchResult
 	result.Warnings = append(result.Warnings, visibilityWarning)
-	if query == "" {
-		return result, errors.New("empty query")
-	}
-	if strings.ContainsRune(query, hiddenBoundary) {
-		return result, errors.New("query contains reserved hidden-content boundary")
-	}
-	if len([]rune(query)) > 10000 {
-		return result, errors.New("query exceeds character limit")
+	if err := validateSearchQuery(query); err != nil {
+		return result, err
 	}
 	if err := acquireSearchLock(ctx); err != nil {
 		return SearchResult{}, err
@@ -106,6 +118,7 @@ func (d *Document) search(ctx context.Context, query string, from, to int) (Sear
 		if err := ctx.Err(); err != nil {
 			return SearchResult{}, err
 		}
+		budget.notify(page)
 		p, e := d.page(page)
 		if e != nil {
 			if err := ctx.Err(); err != nil {
@@ -163,6 +176,14 @@ func (d *Document) search(ctx context.Context, query string, from, to int) (Sear
 			if string(text[i:i+len(q)]) != query {
 				continue
 			}
+			if budget != nil {
+				if budget.matches == 0 || budget.indices < len(q) {
+					native.closePage(p)
+					return SearchResult{}, fmt.Errorf("%w: collection match budget", ErrResourceLimit)
+				}
+				budget.matches--
+				budget.indices -= len(q)
+			}
 			occ++
 			chosen := append([]int(nil), indexes[i:i+len(q)]...)
 			r, visibility, err := selectionGeometry(data, chosen)
@@ -179,7 +200,15 @@ func (d *Document) search(ctx context.Context, query string, from, to int) (Sear
 			result.Failures = append(result.Failures, PageFailure{page, pageErr.Error()})
 			continue
 		}
-		result.Pages = append(result.Pages, PageText{Page: page, Info: info, Raw: data.raw, Visible: string(text)})
+		if budget == nil {
+			result.Pages = append(result.Pages, PageText{Page: page, Info: info, Raw: data.raw, Visible: string(text)})
+		} else {
+			result.Pages = append(result.Pages, PageText{Page: page})
+			budget.issues -= len(data.unresolved)
+			if budget.issues < 0 {
+				return SearchResult{}, fmt.Errorf("%w: collection omission budget", ErrResourceLimit)
+			}
+		}
 		if issues := data.issues(page, d.digest); len(issues) > 0 {
 			result.Issues = append(result.Issues, issues...)
 			warning := fmt.Sprintf("Page %d: %s.", page, clipOmission)
