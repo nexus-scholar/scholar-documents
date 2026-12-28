@@ -39,7 +39,8 @@ func BenchmarkSourceVerification(b *testing.B) {
 }
 
 func TestCompareSourceChunkBoundaries(t *testing.T) {
-	for _, size := range []int{0, 1, 65535, 65536, 65537, 131075} {
+	for _, size := range []int{0, 1, 65535, 65536, 65537, 131075,
+		comparisonChunkSize - 1, comparisonChunkSize, comparisonChunkSize + 1, 2*comparisonChunkSize + 3} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			data := bytes.Repeat([]byte{'x'}, size)
 			path := filepath.Join(t.TempDir(), "input.bin")
@@ -66,7 +67,7 @@ func TestCompareSourceChunkBoundaries(t *testing.T) {
 func TestCompareSourceDetectsExactByteChanges(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "source.bin")
-	data := bytes.Repeat([]byte("abcdefgh"), 20000)
+	data := bytes.Repeat([]byte("abcdefgh"), comparisonChunkSize/8+1)
 	write := func(b []byte) {
 		t.Helper()
 		if err := os.WriteFile(path, b, 0600); err != nil {
@@ -79,7 +80,7 @@ func TestCompareSourceDetectsExactByteChanges(t *testing.T) {
 	}
 	for name, change := range map[string]func([]byte) []byte{
 		"same size at start":      func(b []byte) []byte { b[0] ^= 1; return b },
-		"same size across buffer": func(b []byte) []byte { b[65537] ^= 1; return b },
+		"same size across buffer": func(b []byte) []byte { b[comparisonChunkSize] ^= 1; return b },
 		"same size at end":        func(b []byte) []byte { b[len(b)-1] ^= 1; return b },
 		"truncated":               func(b []byte) []byte { return b[:len(b)-1] },
 		"extended":                func(b []byte) []byte { return append(b, 1) },
@@ -130,5 +131,71 @@ func TestSourceChangeDuringSearchFails(t *testing.T) {
 	defer func() { native.loadPage = original }()
 	if _, err = doc.Search("stable result"); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Fatalf("mutation during search accepted: %v", err)
+	}
+}
+
+func TestSnapshotRejectsLengthChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "synthetic.bin")
+	data := bytes.Repeat([]byte("abc"), 65537)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, delta := range []int{-1, 0, 1} {
+		t.Run(fmt.Sprint(delta), func(t *testing.T) {
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			// Simulate a change between Stat and the first read.
+			b, err := readSnapshot(f, int64(len(data)+delta))
+			if delta == 0 {
+				if err != nil || !bytes.Equal(b, data) {
+					t.Fatalf("snapshot mismatch: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "changed") || b != nil {
+				t.Fatalf("published %d bytes from inconsistent input: %v", len(b), err)
+			}
+		})
+	}
+}
+
+func TestChangedSourceStopsSearchAtVerificationPoints(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		changePage, wantLoads int
+	}{
+		{"before first page", 0, 0},
+		{"during failed first page", 1, 1},
+		{"during failed final page", 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, doc := cancellationFixture(t)
+			change := func() {
+				data := fixturePDF()
+				data[len(data)-3] ^= 1
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Error(err)
+				}
+			}
+			if tc.changePage == 0 {
+				change()
+			}
+			original := native.loadPage
+			defer func() { native.loadPage = original }()
+			calls := 0
+			native.loadPage = func(h uintptr, index int32) uintptr {
+				calls++
+				if int(index)+1 == tc.changePage {
+					change()
+					return 0
+				}
+				return original(h, index)
+			}
+			r, err := doc.Search("stable result")
+			if err == nil || !strings.Contains(err.Error(), "changed") || calls != tc.wantLoads || r.Complete || len(r.Pages) != 0 || len(r.Matches) != 0 || len(r.Failures) != 0 {
+				t.Fatalf("loads=%d result=%+v err=%v", calls, r, err)
+			}
+		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 )
 
 func newRunID(source io.Reader) (string, error) {
@@ -36,18 +37,33 @@ func readBounded(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > maxDocumentBytes {
+	return readSnapshot(f, info.Size())
+}
+
+// Read directly into the slice retained by PDFium. Stat sizes the allocation
+// only. A short read or additional byte invalidates the snapshot.
+func readSnapshot(f *os.File, size int64) ([]byte, error) {
+	if size < 0 || size > maxDocumentBytes {
 		return nil, fmt.Errorf("%w: document exceeds 256 MiB limit", ErrResourceLimit)
 	}
-	b, err := io.ReadAll(io.LimitReader(f, maxDocumentBytes+1))
-	if err != nil {
+	b := make([]byte, size)
+	if err := readSourceChunk(f, b); err != nil {
 		return nil, err
 	}
-	if len(b) > maxDocumentBytes {
-		return nil, fmt.Errorf("%w: document exceeds 256 MiB limit", ErrResourceLimit)
+	if err := checkSourceEnd(f); err != nil {
+		return nil, err
 	}
 	return b, nil
 }
+
+func readSourceChunk(f *os.File, b []byte) error {
+	_, err := io.ReadFull(f, b)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return errors.New("source changed")
+	}
+	return err
+}
+
 func hashSource(path string) ([32]byte, error) {
 	var digest [32]byte
 	f, err := os.Open(path)
@@ -74,6 +90,12 @@ func hashSource(path string) ([32]byte, error) {
 	return digest, nil
 }
 
+// Reuse scratch space across checks. No file handle, identity or verification
+// result is cached. Wipe used bytes before another document can borrow it.
+const comparisonChunkSize = 512 << 10
+
+var comparisonBuffers = sync.Pool{New: func() any { return new([comparisonChunkSize]byte) }}
+
 // compareSource preserves the per-page byte check against the pinned input
 // snapshot without recomputing its digest. It uses one bounded descriptor and
 // does not rely on timestamps or file identity.
@@ -93,21 +115,26 @@ func compareSource(path string, snapshot []byte) error {
 	if info.Size() != int64(len(snapshot)) {
 		return errors.New("source changed")
 	}
-	var buf [64 * 1024]byte
-	for offset := 0; offset < len(snapshot); {
-		size := min(len(buf), len(snapshot)-offset)
-		n, e := io.ReadFull(f, buf[:size])
-		if e != nil {
-			if errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) {
-				return errors.New("source changed")
-			}
-			return e
+	scratch := comparisonBuffers.Get().(*[comparisonChunkSize]byte)
+	buf := scratch[:min(len(scratch), len(snapshot))]
+	defer func() {
+		clear(buf)
+		comparisonBuffers.Put(scratch)
+	}()
+	for len(snapshot) > 0 {
+		n := min(len(buf), len(snapshot))
+		if err := readSourceChunk(f, buf[:n]); err != nil {
+			return err
 		}
-		if !bytes.Equal(buf[:n], snapshot[offset:offset+n]) {
+		if !bytes.Equal(buf[:n], snapshot[:n]) {
 			return errors.New("source changed")
 		}
-		offset += n
+		snapshot = snapshot[n:]
 	}
+	return checkSourceEnd(f)
+}
+
+func checkSourceEnd(f *os.File) error {
 	var extra [1]byte
 	n, err := f.Read(extra[:])
 	if n > 0 {
