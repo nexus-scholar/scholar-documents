@@ -10,6 +10,8 @@ For multiple files and folders, see [collection search](../../collection.md) for
 
 To rank passages across local papers and reopen a matched word, try the [keyword ranking example](../../ranking.md).
 
+For native multilingual text and optional local OCR on a single page, see the [evidence walkthrough](../../evidence.md).
+
 For numbered references, [follow a citation](../../citations.md) from a collection hit to two source highlights.
 
 For a manually marked region, including an image-only page, run `doc-a1.exe mark <pdf> <physical-page> <left> <bottom> <right> <top> <region.json>`, then `doc-a1.exe reopen-region <pdf> <region.json> <highlight.png> [width]` in a new process. Coordinates are PDF page user-space units with a bottom-left origin and must lie inside the effective page bounds. The saved region binds source bytes, page, engine, crop and rotation. It contains no transcription and its editable fields do not authenticate the selector. Visually check the resulting highlight.
@@ -28,7 +30,7 @@ Matches involving candidate objects are marked `uncertain`, including partially 
 
 Reopening checks the source hash, page, engine, profile, selected character indices, exact text, surrounding context, geometry and visibility without searching for the passage again. It inspects the saved page's text layer and repeats the visibility check. New contexts extend up to 16 filtered characters on each side and stop before an unresolved omission. Reopening rejects a saved selection or context that crosses such an omission. Unaffected v6 locators keep their historical provenance. `CropBox` stores the intersection of the inherited media and crop boxes. `HistoricalOrdinal` is unverified display metadata.
 
-These checks establish correspondence to the PDF. They do not authenticate who selected a passage or detect a coherent substitution of one genuine passage for another. Locators from earlier filter revisions are rejected rather than silently reinterpreted. Pages exceeding 500 candidate objects or a document exceeding 256 MiB return an error. The implementation does not yet provide OCR, complete visibility certainty, or an installer.
+These checks establish correspondence to the PDF. They do not authenticate who selected a passage or detect a coherent substitution of one genuine passage for another. Locators from earlier filter revisions are rejected rather than silently reinterpreted. Pages exceeding 500 candidate objects or a document exceeding 256 MiB return an error. Ordinary search stays native-only. Verify visibility on the rendered page. No installer is included.
 
 The Go API's `SearchPages` accepts an inclusive, one-based physical-page range. Check `errors.Is(err, documents.ErrPartial)` before discarding results. Even one processed page with an unresolved omission returns `ErrPartial`, sets `Complete=false` and retains usable matches. `Failures` lists unprocessed pages. `Issues` gives the physical page, source and engine digests, filter revision, reason and zero-based PDFium character range `[Start, End)` in the raw layer. These are not byte offsets. Retry a failed page with a new range request.
 

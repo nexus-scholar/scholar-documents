@@ -18,6 +18,8 @@ To search several files or a folder offline, try the [collection example](collec
 
 [Follow a numbered citation](citations.md) from a passage to its suggested bibliography entry. Reopen the exact marker and entry opening on their original pages to check the association.
 
+[Inspect a multilingual page](evidence.md) and compare a French, Arabic or English passage with its source. Optional local OCR can suggest words on scanned or mixed pages.
+
 The Go library supports page ranges, cancellation and partial results. Check `Complete` before interpreting a search. On `ErrPartial`, usable matches remain available. Inspect `Failures` for pages that failed and `Issues` for possible omissions on processed pages. A missing match on an incomplete search cannot establish absence. Scans may have no searchable text.
 
 The development API also supports saving a manually marked page rectangle and reopening it as a highlight, including on image-only pages. See the [Windows example](cmd/doc-a1/README.md) for coordinates and limitations.
