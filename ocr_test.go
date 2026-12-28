@@ -14,39 +14,6 @@ import (
 	"testing"
 )
 
-func TestEvidenceRTLWords(t *testing.T) {
-	// Both ملح and حلم are words. Geometry cannot decide which was intended.
-	text := "ملح حلم ٢٥ mg -3.0"
-	d := inspectedPage{text: []rune(text)}
-	for i, x := range d.text {
-		a := float64(i) * 8
-		d.chars = append(d.chars, character{r: x, box: Region{a, 15, a + 7, 25}})
-		d.indexes = append(d.indexes, i)
-	}
-	literal, err := evidenceMatches(text, "ملح", false)
-	extra := rtlCandidates(d, "ملح", 0)
-	if err != nil || len(literal) != 1 || literal[0] != [2]int{0, 3} || len(extra) != 1 || extra[0] != [2]int{4, 7} || string(d.text) != (text) {
-		t.Fatal(literal, extra, err)
-	}
-	for _, q := range []string{"٢٥", "-٢٥", "mg", "حُلم", "ملح kg", "ملح١", "م\u200fلح", "حلم ملح", "حبببـ", "µg", "hحلم", "−٢٫٥"} {
-		if arabicWord(q) || len(rtlCandidates(d, q, 0)) > 0 {
-			t.Fatal(q)
-		}
-	}
-	if len(rtlCandidates(d, "ملح", 90)) > 0 {
-		t.Fatal("rotated inference")
-	}
-	d.text[7] = '1'
-	if len(rtlCandidates(d, "ملح", 0)) > 0 {
-		t.Fatal("attached number")
-	}
-	d.text[7] = ' '
-	d.chars[4], d.chars[6] = d.chars[6], d.chars[4]
-	if len(rtlCandidates(d, "ملح", 0)) > 0 {
-		t.Fatal("wrong direction")
-	}
-}
-
 const fakeTSV = tsvHeader + "\n1\t1\t0\t0\t0\t0\t0\t0\t1600\t1600\t-1\t\n4\t1\t1\t1\t1\t0\t30\t40\t500\t40\t-1\t\n"
 
 func fakeWord(x int, s string) string {

@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -20,9 +19,7 @@ import (
 // whole canonical segments and always returns unmodified source text.
 type EvidenceOptions struct {
 	NFC bool
-	// RTLWord also suggests a visually ordered, isolated Arabic word. It never rewrites the source.
-	RTLWord bool
-	OCR     *TesseractOptions
+	OCR *TesseractOptions
 }
 
 type EvidenceReport struct {
@@ -30,7 +27,7 @@ type EvidenceReport struct {
 	Page                        int
 	Info                        PageInfo
 	PageKind, Query, NativeText string
-	NFC, RTLWord, Complete      bool
+	NFC, Complete               bool
 	OCR                         OCRReport
 	Hits                        []EvidenceHit
 	Issues                      []PageIssue
@@ -41,7 +38,6 @@ type EvidenceReport struct {
 // An OCR prediction can never be reopened as a native text selection.
 type EvidenceHit struct {
 	Layer, Text string
-	InferredRTL bool
 	Source      *Locator       `json:",omitempty"`
 	Region      *VisualLocator `json:",omitempty"`
 	Words       []OCRWord      `json:",omitempty"`
@@ -62,11 +58,7 @@ func (d *Document) InspectEvidence(ctx context.Context, page int, query string, 
 			return EvidenceReport{}, err
 		}
 	}
-	if opts.RTLWord && !arabicWord(query) {
-		return EvidenceReport{}, errors.New("RTL suggestion requires one unmarked Arabic word of 2 to 64 letters")
-	}
 	var r EvidenceReport
-	r.RTLWord = opts.RTLWord
 	r.Page, r.Query, r.Digest, r.NFC = page, query, d.digest, opts.NFC
 	r.OCR.Status = "disabled"
 	r.Warnings = []string{visibilityWarning, "Filtered PDF text may include an existing transcript. Check the original page for reading direction, signs and units."}
@@ -154,17 +146,6 @@ func (d *Document) evidencePage(ctx context.Context, r *EvidenceReport, ocr bool
 		if e != nil {
 			return nil, e
 		}
-		literalCount := len(spans)
-		if r.RTLWord {
-			extra := rtlCandidates(data, r.Query, info.Rotation)
-			if len(extra) > 0 {
-				if len(spans)+len(extra) > 4096 {
-					return nil, fmt.Errorf("%w: evidence match limit", ErrResourceLimit)
-				}
-				r.Warnings = append(r.Warnings, "InferredRTL marks possible visual-order spellings. Both spellings can be valid words. Inspect the source before use.")
-				spans = append(spans, extra...)
-			}
-		}
 		id, e := newRunID(rand.Reader)
 		if e != nil {
 			return nil, e
@@ -177,7 +158,7 @@ func (d *Document) evidencePage(ctx context.Context, r *EvidenceReport, ocr bool
 			prov.Coverage = "partial"
 			prov.Warnings = append(prov.Warnings, incompleteWarning)
 		}
-		for i, span := range spans {
+		for _, span := range spans {
 			if e := ctx.Err(); e != nil {
 				return nil, e
 			}
@@ -187,10 +168,7 @@ func (d *Document) evidencePage(ctx context.Context, r *EvidenceReport, ocr bool
 			}
 			prov.Visibility = loc.Visibility
 			loc.Provenance = prov
-			if i >= literalCount {
-				loc.Provenance.Warnings = append(slices.Clone(prov.Warnings), "Selected via an inferred RTL spelling. Only the original PDF span is bound.")
-			}
-			r.Hits = append(r.Hits, EvidenceHit{Layer: "native", InferredRTL: i >= literalCount, Text: loc.Text, Source: &loc})
+			r.Hits = append(r.Hits, EvidenceHit{Layer: "native", Text: loc.Text, Source: &loc})
 		}
 	}
 	if !ocr || len(r.Issues) > 0 {
@@ -282,51 +260,4 @@ func evidenceMatches(source, query string, nfc bool) ([][2]int, error) {
 		at = j + 1
 	}
 	return spans, nil
-}
-
-func arabicWord(q string) bool {
-	n := utf8.RuneCountInString(q)
-	return n >= 2 && n <= 64 && strings.IndexFunc(q, func(r rune) bool {
-		return r < 0x621 || r > 0x6ff || r == 0x640 || !unicode.IsLetter(r) || !unicode.Is(unicode.Arabic, r)
-	}) < 0
-}
-
-// Keep literal hits first. Try only whitespace-delimited runs whose glyphs
-// progress left to right on one upright baseline. Never reverse a number,
-// combining sequence, embedded script, phrase or the source locator.
-func rtlCandidates(d inspectedPage, query string, rotation int) [][2]int {
-	if rotation != 0 || !arabicWord(query) {
-		return nil
-	}
-	q := []rune(query)
-	slices.Reverse(q)
-	if string(q) == query {
-		return nil
-	}
-	var out [][2]int
-	for i := 0; i+len(q) <= len(d.text); i++ {
-		end := i + len(q)
-		if i > 0 && !unicode.IsSpace(d.text[i-1]) || end < len(d.text) && !unicode.IsSpace(d.text[end]) || !slices.Equal(d.text[i:end], q) {
-			continue
-		}
-		ok := true
-		var prev Region
-		for j, k := range d.indexes[i:end] {
-			if k < 0 || k >= len(d.chars) {
-				ok = false
-				break
-			}
-			c := d.chars[k]
-			b := c.box
-			if b.Left >= b.Right || b.Bottom >= b.Top || j > 0 && (prev.Left+prev.Right >= b.Left+b.Right || prev.Top <= b.Bottom || prev.Bottom >= b.Top || b.Left-prev.Right > max(prev.Top-prev.Bottom, b.Top-b.Bottom)) {
-				ok = false
-				break
-			}
-			prev = b
-		}
-		if ok {
-			out = append(out, [2]int{i, end})
-		}
-	}
-	return out
 }

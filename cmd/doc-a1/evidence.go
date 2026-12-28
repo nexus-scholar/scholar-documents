@@ -21,7 +21,6 @@ import (
 func evidenceCommand(args []string, out io.Writer) error {
 	f := flag.NewFlagSet("evidence", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	rtl := f.Bool("rtl-word", false, "also suggest one visually ordered Arabic word")
 	nfc := f.Bool("nfc", false, "compare canonical segments")
 	block := f.Bool("block", false, "recognize one uniform text block")
 	exe := f.String("ocr", "", "absolute Tesseract 5 executable")
@@ -29,13 +28,18 @@ func evidenceCommand(args []string, out io.Writer) error {
 	lang := f.String("lang", "", "ordered language list")
 	hit := f.String("hit", "", "one-based hit")
 	save := f.String("save", "", "new locator")
-	usage := errors.New("usage: doc-a1 evidence [-nfc] [-rtl-word] [-ocr exe -data dir -lang ara+fra+eng [-block]] [-hit N -save new.json] <pdf> <page> [literal]")
-	if f.Parse(args) != nil || f.NArg() < 2 || f.NArg() > 3 {
+	usage := errors.New("usage: doc-a1 evidence [-nfc] [-ocr exe -data dir -lang ara+fra+eng [-block]] [-hit N -save new.json] <pdf> <page> [literal]")
+	if err := f.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return usage
+		}
+		return err
+	}
+	if f.NArg() < 2 || f.NArg() > 3 {
 		return usage
 	}
 	var opts documents.EvidenceOptions
 	opts.NFC = *nfc
-	opts.RTLWord = *rtl
 	selected := 0
 	var err error
 	requested := false

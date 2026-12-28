@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	documents "github.com/nexus-scholar/scholar-documents"
@@ -52,5 +53,24 @@ func TestEvidenceCommand(t *testing.T) {
 	}
 	if e := evidenceCommand(args, &out); !os.IsExist(e) {
 		t.Fatal("replaced existing locator")
+	}
+}
+
+func TestEvidenceRejectsRTLInference(t *testing.T) {
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "sample.pdf")
+	if err := os.WriteFile(pdf, fixture(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "result.json")
+	for _, option := range []string{"-rtl-word", "--rtl-word=true", "-rtl-word=false"} {
+		var out bytes.Buffer
+		err := evidenceCommand([]string{option, "-save", dest, "-hit", "1", pdf, "1", "ملح"}, &out)
+		if err == nil || !strings.Contains(err.Error(), "rtl-word") || out.Len() != 0 {
+			t.Fatalf("%s must fail before searching: %v, %d output bytes", option, err, out.Len())
+		}
+		if _, e := os.Stat(dest); !os.IsNotExist(e) {
+			t.Fatal("unsupported flag published a locator")
+		}
 	}
 }

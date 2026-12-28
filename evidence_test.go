@@ -98,3 +98,33 @@ func TestEvidenceScriptMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceArabicSourceOrderOnly(t *testing.T) {
+	// These two Arabic words are different even though one reverses the other.
+	// Check original rune offsets after a decomposed accent, including repeats.
+	const text = "Cafe\u0301 ملح حلم ملح −٢٫٥ mg"
+	for _, nfc := range []bool{false, true} {
+		for _, tc := range []struct {
+			query string
+			want  [][2]int
+		}{
+			{"ملح", [][2]int{{6, 9}, {14, 17}}},
+			{"حلم", [][2]int{{10, 13}}},
+			{"−٢٫٥ mg", [][2]int{{18, 25}}},
+			{"٢٫٥−", nil}, {"−٥٫٢ mg", nil}, {"حُلم", nil}, {"م\u200fلح", nil}, {"gm", nil},
+		} {
+			spans, e := evidenceMatches(text, tc.query, nfc)
+			if e != nil || len(spans) != len(tc.want) {
+				t.Fatalf("%q NFC=%t: %v %v", tc.query, nfc, spans, e)
+			}
+			for i, span := range spans {
+				if span != tc.want[i] || string([]rune(text)[span[0]:span[1]]) != tc.query {
+					t.Fatalf("%q changed source range %v", tc.query, span)
+				}
+			}
+		}
+		if spans, e := evidenceMatches("حلم", "ملح", nfc); e != nil || len(spans) != 0 {
+			t.Fatal("unrelated spelling matched", spans, e)
+		}
+	}
+}
