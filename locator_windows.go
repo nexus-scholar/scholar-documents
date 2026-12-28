@@ -58,7 +58,7 @@ func (d *Document) validateLocator(loc Locator) error {
 	if crop != loc.CropBox || rotation != loc.Rotation {
 		return errors.New("locator page geometry changed")
 	}
-	data, err := inspectPage(context.Background(), p, crop)
+	data, err := inspectPageWithPreviousContext(context.Background(), p, crop, loc.FilterRevision == previousFilterRevision)
 	if err != nil {
 		return err
 	}
@@ -73,7 +73,24 @@ func (d *Document) validateLocator(loc Locator) error {
 		}
 	}
 	end := pos + len(loc.CharacterIndices)
-	if string(data.text[pos:end]) != loc.Text || string(data.text[max(0, pos-16):pos]) != loc.ContextBefore || string(data.text[end:min(len(data.text), end+16)]) != loc.ContextAfter {
+	if string(data.text[pos:end]) != loc.Text {
+		return errors.New("saved text or context changed")
+	}
+	contextText, contextIndexes, contextPos := data.text, data.indexes, pos
+	if loc.FilterRevision == previousFilterRevision {
+		contextText, contextIndexes = data.previousText, data.previousIndexes
+		contextPos = sort.SearchInts(contextIndexes, first)
+		if contextPos >= len(contextIndexes) || len(loc.CharacterIndices) > len(contextIndexes)-contextPos {
+			return errors.New("saved previous context unavailable")
+		}
+		for i, index := range loc.CharacterIndices {
+			if contextIndexes[contextPos+i] != index {
+				return errors.New("saved previous character range changed")
+			}
+		}
+	}
+	contextEnd := contextPos + len(loc.CharacterIndices)
+	if string(contextText[contextPos:contextEnd]) != loc.Text || string(contextText[max(0, contextPos-16):contextPos]) != loc.ContextBefore || string(contextText[contextEnd:min(len(contextText), contextEnd+16)]) != loc.ContextAfter {
 		return errors.New("saved text or context changed")
 	}
 	r, visibility, err := selectionGeometry(data, loc.CharacterIndices)
