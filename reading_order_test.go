@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -282,5 +283,59 @@ func TestReadingOrderSharedGlyphBox(t *testing.T) {
 	got, err = d.SuggestReadingOrder(context.Background(), 3)
 	if err != nil || len(got.Lines) != 0 || got.Reason == "" {
 		t.Fatalf("overlaid objects: %s, %v", got.Reason, err)
+	}
+}
+
+func TestReadingOrderReportsProcessedPageIssues(t *testing.T) {
+	d, _ := orderFixture(t, orderStream("")+"q 99 75 49 20 re W n BT /F1 14 Tf 100 80 Td (hidden marker 999) Tj ET Q\n")
+	search, err := d.SearchPages("hidden", 3, 3)
+	if !errors.Is(err, ErrPartial) || len(search.Issues) == 0 || len(search.Pages) != 1 || len(search.Matches) != 1 {
+		t.Fatalf("invalid clip control: %v", err)
+	}
+	order, err := d.SuggestReadingOrder(context.Background(), 3)
+	if !errors.Is(err, ErrPartial) || len(order.Lines) != 0 || order.Reason == "" || !reflect.DeepEqual(search.Pages[0], order.Page) || !reflect.DeepEqual(search.Issues, order.Issues) {
+		t.Fatalf("partial page: %v, %q, %d lines", err, order.Reason, len(order.Lines))
+	}
+}
+
+// Keep split margin labels in the page's left-to-right order without
+// treating their short text as body columns.
+func TestReadingOrderSplitMargins(t *testing.T) {
+	stream := orderStream("") + "BT /F1 8 Tf 180 260 Td (Right margin) Tj ET\nBT /F1 8 Tf 30 260 Td (Left margin) Tj ET\nBT /F1 8 Tf 220 32 Td (11) Tj ET\nBT /F1 8 Tf 30 32 Td (Volume) Tj ET\n"
+	d, path := orderFixture(t, stream)
+	got, err := d.SuggestReadingOrder(context.Background(), 3)
+	if err != nil || len(got.Lines) != 10 || got.Lines[0].Text != "Left margin" || got.Lines[1].Text != "Right margin" || got.Lines[8].Text != "Volume" || got.Lines[9].Text != "11" {
+		t.Fatalf("margin lines=%d reason=%q err=%v", len(got.Lines), got.Reason, err)
+	}
+	if _, err := Reopen(path, got.Lines[9]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadingOrderWrappedMarker(t *testing.T) {
+	stream := strings.Replace(orderStream(""), "A repeated observation.", "A repeated observa-", 1)
+	d, path := orderFixture(t, stream)
+	got, err := d.SuggestReadingOrder(context.Background(), 3)
+	if err != nil || len(got.Lines) != 6 || got.Lines[3].Text != "A repeated observa\x02" || got.Lines[1].Text != "Rate was -1.25e-03 mg." || !slices.Contains(got.Lines[3].Provenance.Warnings, wrapWarning) {
+		t.Fatalf("wrapped lines=%d reason=%q err=%v", len(got.Lines), got.Reason, err)
+	}
+	if _, err := Reopen(path, got.Lines[3]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadingOrderRejectsInlineMarker(t *testing.T) {
+	d, _ := orderFixture(t, orderStream(""))
+	original := native.getUnicode
+	defer func() { native.getUnicode = original }()
+	native.getUnicode = func(h uintptr, i int32) uint32 {
+		if i == 3 {
+			return 2
+		}
+		return original(h, i)
+	}
+	got, err := d.SuggestReadingOrder(context.Background(), 3)
+	if err != nil || len(got.Lines) != 0 || got.Reason != "ambiguous line wrap" {
+		t.Fatalf("inline marker: %q, %v", got.Reason, err)
 	}
 }

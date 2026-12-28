@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -18,14 +19,19 @@ import (
 // is available Lines is empty and Reason explains the abstention.
 type ReadingOrder struct {
 	Page   PageText
+	Issues []PageIssue
 	Lines  []Locator
 	Reason string
 }
 
-const orderWarning = "Suggested two-column reading order is unverified. Check the rendered page, especially tables and captions."
+const (
+	wrapWarning  = "PDFium returned U+0002 at a physical line wrap. Check the original glyph on the page."
+	orderWarning = "Suggested two-column reading order is unverified. Check the rendered page, especially tables and captions."
+)
 
 // SuggestReadingOrder looks for two horizontal left-to-right prose columns
 // on one physical page. It never changes search order or joins source ranges.
+// ErrPartial returns a processed Page with unresolved Issues and no Lines.
 func (d *Document) SuggestReadingOrder(ctx context.Context, page int) (ReadingOrder, error) {
 	if ctx == nil {
 		return ReadingOrder{}, errors.New("nil context")
@@ -48,8 +54,13 @@ func (d *Document) SuggestReadingOrder(ctx context.Context, page int) (ReadingOr
 		return ReadingOrder{}, err
 	}
 	out := ReadingOrder{Page: PageText{Page: page, Info: info, Raw: data.raw, Visible: string(data.text)}}
-	spans, reason := columnSpans(data, info)
-	out.Reason = reason
+	out.Issues = data.issues(page, d.digest)
+	var spans []lineSpan
+	if len(out.Issues) > 0 {
+		out.Reason = clipOmission
+	} else {
+		spans, out.Reason = columnSpans(data, info)
+	}
 	if err := ctx.Err(); err != nil {
 		return ReadingOrder{}, err
 	}
@@ -72,12 +83,16 @@ func (d *Document) SuggestReadingOrder(ctx context.Context, page int) (ReadingOr
 			if err != nil {
 				return ReadingOrder{}, err
 			}
+			before, after := data.selectionContext(s.start, s.end)
 			prov.Visibility = visibility
 			prov.Warnings = []string{visibilityWarning, orderWarning}
+			if data.text[s.end-1] == '\x02' {
+				prov.Warnings = append(prov.Warnings, wrapWarning)
+			}
 			out.Lines = append(out.Lines, Locator{
 				Digest: d.digest, Page: page, Region: region, Text: string(data.text[s.start:s.end]),
 				CropBox: info.Bounds, Rotation: info.Rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility,
-				CharacterIndices: append([]int(nil), indices...), ContextBefore: string(data.text[max(0, s.start-16):s.start]), ContextAfter: string(data.text[s.end:min(len(data.text), s.end+16)]), Provenance: prov,
+				CharacterIndices: append([]int(nil), indices...), ContextBefore: before, ContextAfter: after, Provenance: prov,
 			})
 		}
 	}
@@ -90,6 +105,9 @@ func (d *Document) SuggestReadingOrder(ctx context.Context, page int) (ReadingOr
 	}
 	if err != nil {
 		return ReadingOrder{}, err
+	}
+	if len(out.Issues) > 0 {
+		return out, fmt.Errorf("%w: page %d: %s", ErrPartial, page, out.Reason)
 	}
 	return out, nil
 }
@@ -131,7 +149,7 @@ func columnSpans(data inspectedPage, info PageInfo) ([]lineSpan, string) {
 		}
 		// Do not infer direction from geometry alone. Restrict the initial
 		// suggestion to Latin text with Greek letters and common symbols.
-		if r == hiddenBoundary || r == unicode.ReplacementChar || !unicode.IsPrint(r) || !unicode.In(r, unicode.Latin, unicode.Greek, unicode.Common) {
+		if r != '\x02' && (r == hiddenBoundary || r == unicode.ReplacementChar || !unicode.IsPrint(r) || !unicode.In(r, unicode.Latin, unicode.Greek, unicode.Common)) {
 			return nil, "unsupported script or text direction"
 		}
 		box := data.chars[data.indexes[i]].box
@@ -157,6 +175,18 @@ func columnSpans(data inspectedPage, info PageInfo) ([]lineSpan, string) {
 				}
 			}
 		}
+		// PDFium can emit a mapped U+0002 instead of a hyphen and
+		// newline. Require an independent physical line reset. Keep
+		// the original character and index, never infer a replacement.
+		if r == '\x02' {
+			if line.end == 0 || i+1 == len(data.text) || data.chars[data.indexes[i]].object == 0 {
+				return nil, "ambiguous line wrap"
+			}
+			next := data.chars[data.indexes[i+1]].box
+			if !validVisualRegion(next, info.Bounds) || next.Left >= box.Left || next.Top >= min(line.box.Bottom, box.Bottom) {
+				return nil, "ambiguous line wrap"
+			}
+		}
 		previous = box
 		if line.end == 0 {
 			// Bound both sorting and the size of the proposed locator set.
@@ -173,6 +203,9 @@ func columnSpans(data inspectedPage, info PageInfo) ([]lineSpan, string) {
 		line.box.Top = max(line.box.Top, box.Top)
 		line.box.Left = min(line.box.Left, box.Left)
 		line.box.Right = max(line.box.Right, box.Right)
+		if r == '\x02' {
+			flush()
+		}
 	}
 	flush()
 
@@ -181,22 +214,33 @@ func columnSpans(data inspectedPage, info PageInfo) ([]lineSpan, string) {
 
 func orderColumns(lines []lineSpan, text []rune, bounds Region) ([]lineSpan, string) {
 	width := bounds.Right - bounds.Left
-	// Isolate one spanning title and a separated full-width footer or
-	// page number. Keep them as locators, never as body column text.
+	// Three body lines per column are the minimum for the spacing check.
 	if len(lines) < 6 {
 		return nil, "insufficient evidence for two prose columns"
 	}
 	sort.Slice(lines, func(i, j int) bool { return lines[i].box.Top > lines[j].box.Top })
-	var head, foot, left, right []lineSpan
-	first, last := lines[0], lines[len(lines)-1]
+	var left, right []lineSpan
 	height := bounds.Top - bounds.Bottom
-	topNumber := first.box.Bottom > bounds.Top-height*.12 && pageNumber(text[first.start:first.end])
-	if first.box.Bottom > lines[1].box.Top && (first.box.Right-first.box.Left >= width/2 || topNumber) {
+	top, bottom := bounds.Top-height*.12, bounds.Bottom+height*.12
+
+	// Isolate at most one row above and below the column bodies.
+	var head, foot []lineSpan
+	first := lines[0]
+	wideTitle := first.box.Right-first.box.Left >= width/2
+	topLabel := first.box.Bottom > top && (pageNumber(text[first.start:first.end]) || detached(lines[:1], lines[1], true))
+	if row := splitMargin(lines[:2], bounds); row != nil && min(row[0].box.Bottom, row[1].box.Bottom) > top && detached(row, lines[2], true) {
+		head, lines = row, lines[2:]
+	} else if first.box.Bottom > lines[1].box.Top && (wideTitle || topLabel) {
 		head, lines = lines[:1], lines[1:]
 	}
-	edgeFooter := last.box.Top < bounds.Bottom+height*.12 && lines[len(lines)-2].box.Bottom-last.box.Top > last.box.Top-last.box.Bottom
-	if edgeFooter && (last.box.Right-last.box.Left >= width/2 || pageNumber(text[last.start:last.end])) {
-		foot, lines = lines[len(lines)-1:], lines[:len(lines)-1]
+	n := len(lines)
+	last := lines[n-1]
+	separated := lines[n-2].box.Bottom-last.box.Top > last.box.Top-last.box.Bottom
+	footer := last.box.Right-last.box.Left >= width/2 || pageNumber(text[last.start:last.end])
+	if row := splitMargin(lines[n-2:], bounds); row != nil && max(row[0].box.Top, row[1].box.Top) < bottom && detached(row, lines[n-3], false) {
+		foot, lines = row, lines[:n-2]
+	} else if last.box.Top < bottom && separated && footer {
+		foot, lines = lines[n-1:], lines[:n-1]
 	}
 	// Let the gutter shift slightly on facing pages. The common gutter
 	// must separate *every* body line, including the shortest fragments.
@@ -230,6 +274,34 @@ func orderColumns(lines []lineSpan, text []rune, bounds Region) ([]lineSpan, str
 	ordered = append(ordered, left...)
 	ordered = append(ordered, right...)
 	return append(ordered, foot...), ""
+}
+
+// Two margin fragments must overlap vertically, start on opposite sides
+// of the page and have a horizontal gap. Return them left to right.
+func splitMargin(pair []lineSpan, bounds Region) []lineSpan {
+	a, b := pair[0], pair[1]
+	if a.box.Left > b.box.Left {
+		a, b = b, a
+	}
+	mid := (bounds.Left + bounds.Right) / 2
+	if a.box.Left >= mid || b.box.Left <= mid || a.box.Right >= b.box.Left || min(a.box.Top, b.box.Top) <= max(a.box.Bottom, b.box.Bottom) {
+		return nil
+	}
+	return []lineSpan{a, b}
+}
+
+func detached(row []lineSpan, neighbor lineSpan, above bool) bool {
+	b := neighbor.box
+	for _, line := range row {
+		gap := b.Bottom - line.box.Top
+		if above {
+			gap = line.box.Bottom - b.Top
+		}
+		if gap <= 1.5*(b.Top-b.Bottom) {
+			return false
+		}
+	}
+	return true
 }
 
 func pageNumber(text []rune) bool {
