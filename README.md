@@ -23,3 +23,9 @@ A matching locator links text to a PDF. It cannot prove who selected the passage
 Use Go 1.27.5 and the Windows x64 PDFium build identified in the [example](cmd/doc-a1/README.md). Search is exact and case-sensitive. The library exposes raw and filtered text, physical page numbers, saved locations and page-level errors.
 
 See the [release notes](https://github.com/nexus-scholar/scholar-documents/releases) for the evaluation scope and known limitations.
+
+## Check a two-column page
+
+In Go, call `doc.SuggestReadingOrder(ctx, page)` with a one-based physical page. Check the error first. The result keeps the original extraction in `Page`. Each suggested line in `Lines` is a separate locator you can pass to `Reopen`. Its character indices and surrounding context refer to the original page text. Search order stays unchanged.
+
+The suggestion assumes two left-to-right prose columns separated at the page center, optionally below one wide heading. Check it against the rendered page. Tables containing prose can resemble columns. If the layout is ambiguous, rotated, contains omitted text or uses an unsupported script such as Arabic, `Lines` is empty and `Reason` explains why.
