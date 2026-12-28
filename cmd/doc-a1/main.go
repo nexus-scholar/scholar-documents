@@ -21,6 +21,9 @@ func writeCoverage(w io.Writer, result documents.SearchResult) {
 	for _, failure := range result.Failures {
 		fmt.Fprintf(w, "Page %d: %s\n", failure.Page, failure.Reason)
 	}
+	for _, issue := range result.Issues {
+		fmt.Fprintf(w, "Page %d: %s (raw characters [%d, %d))\n", issue.Page, issue.Reason, issue.Start, issue.End)
+	}
 }
 
 // writeNew refuses all existing paths, including the source and hard links.

@@ -129,9 +129,12 @@ func TestReopenRegionReportsTooSmallWithoutPublishing(t *testing.T) {
 
 func TestCoverageDiagnostics(t *testing.T) {
 	var out bytes.Buffer
-	r := documents.SearchResult{Failures: []documents.PageFailure{{Page: 2, Reason: "page unavailable"}, {Page: 4, Reason: "visibility limit"}}}
+	r := documents.SearchResult{
+		Failures: []documents.PageFailure{{Page: 2, Reason: "page unavailable"}, {Page: 4, Reason: "visibility limit"}},
+		Issues:   []documents.PageIssue{{Page: 3, Start: 7, End: 12, Reason: "uncertain clip"}},
+	}
 	writeCoverage(&out, r)
-	for _, want := range []string{"Page 2: page unavailable", "Page 4: visibility limit"} {
+	for _, want := range []string{"Page 2: page unavailable", "Page 4: visibility limit", "Page 3: uncertain clip (raw characters [7, 12))"} {
 		if !bytes.Contains(out.Bytes(), []byte(want)) {
 			t.Fatalf("missing %q in %q", want, out.String())
 		}
@@ -275,7 +278,11 @@ func TestFailedPublicationCleansTemporaryFile(t *testing.T) {
 }
 
 func fixture() []byte {
-	stream := "BT /F1 12 Tf 20 200 Td (repeated evidence) Tj ET\nBT /F1 12 Tf 20 100 Td (repeated evidence) Tj ET\n"
+	return fixtureWithExtra("")
+}
+
+func fixtureWithExtra(extra string) []byte {
+	stream := "BT /F1 12 Tf 20 200 Td (repeated evidence) Tj ET\nBT /F1 12 Tf 20 100 Td (repeated evidence) Tj ET\n" + extra
 	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(stream), stream)}
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.4\n")
@@ -291,6 +298,35 @@ func fixture() []byte {
 	}
 	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets), x)
 	return b.Bytes()
+}
+
+func TestPartialSelectionDoesNotPublishSecondOccurrence(t *testing.T) {
+	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
+		t.Skip("native PDFium DLL unavailable")
+	}
+	dir := t.TempDir()
+	pdf := filepath.Join(dir, "partial.pdf")
+	data := fixtureWithExtra("q 99 75 49 20 re W n BT /F1 14 Tf 100 80 Td (hidden marker 999) Tj ET Q\n")
+	if err := os.WriteFile(pdf, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "result.json")
+	args := []string{"doc-a1", "select", pdf, "repeated evidence", out}
+	if err := run(args); !errors.Is(err, documents.ErrPartial) {
+		t.Fatalf("partial search: %v", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("published a selection: %v", err)
+	}
+	if err := os.WriteFile(out, []byte("prior output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(args); !errors.Is(err, documents.ErrPartial) {
+		t.Fatalf("partial search with existing output: %v", err)
+	}
+	if got, err := os.ReadFile(out); err != nil || string(got) != "prior output" {
+		t.Fatalf("changed prior output: %v", err)
+	}
 }
 
 func TestWriteNewNeverOverwrites(t *testing.T) {

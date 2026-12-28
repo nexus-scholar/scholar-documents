@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 )
 
@@ -132,12 +133,49 @@ func hiddenObjects(ctx context.Context, p uintptr, candidates []uintptr) (map[ui
 }
 
 type inspectedPage struct {
-	chars   []character
-	objects map[uintptr]bool
-	text    []rune
-	indexes []int
-	raw     string
-	omitted int
+	chars      []character
+	objects    map[uintptr]bool
+	text       []rune
+	indexes    []int
+	raw        string
+	omitted    int
+	unresolved []omission
+}
+
+// Several raw ranges can share one U+FFFC in the filtered text.
+type omission struct {
+	start, end int // half-open raw character range
+	boundary   int // filtered index
+}
+
+const clipOmission = "rectangular clip may have omitted visible text"
+
+func (p inspectedPage) issues(page int, digest [32]byte) []PageIssue {
+	if len(p.unresolved) == 0 {
+		return nil
+	}
+	issues := make([]PageIssue, len(p.unresolved))
+	for i, span := range p.unresolved {
+		issues[i] = PageIssue{
+			Digest: digest, EngineDigest: engineDigest, FilterRevision: filterRevision,
+			Page: page, Start: span.start, End: span.end, Reason: clipOmission,
+		}
+	}
+	return issues
+}
+
+// selectionContext uses filtered indices and never crosses an unresolved
+// boundary. Keep the full v6 context on either side when no issue intervenes.
+func (p inspectedPage) selectionContext(start, end int) (before, after string) {
+	left, right := max(0, start-16), min(len(p.text), end+16)
+	next := sort.Search(len(p.unresolved), func(i int) bool { return p.unresolved[i].boundary >= start })
+	if next > 0 {
+		left = max(left, p.unresolved[next-1].boundary+1)
+	}
+	if next < len(p.unresolved) {
+		right = min(right, p.unresolved[next].boundary)
+	}
+	return string(p.text[left:start]), string(p.text[end:right])
 }
 
 // rectangularClip accepts only a single, closed axis-aligned rectangle. Any
@@ -270,6 +308,11 @@ func inspectPage(ctx context.Context, p uintptr, crop Region) (inspectedPage, er
 	var raw strings.Builder
 	boundary := false
 	for i, c := range out.chars {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return out, err
+			}
+		}
 		raw.WriteRune(c.r)
 		outside := false
 		if clip, ok := clips[c.object]; ok && c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom {
@@ -282,6 +325,16 @@ func inspectPage(ctx context.Context, p uintptr, crop Region) (inspectedPage, er
 				out.text = append(out.text, hiddenBoundary)
 				out.indexes = append(out.indexes, i)
 				boundary = true
+			}
+			// The object-level raster check did not account for this
+			// omission. A character box alone cannot bound font paint.
+			if outside && !hidden[c.object] {
+				n := len(out.unresolved)
+				if n > 0 && out.unresolved[n-1].end == i && out.chars[i-1].object == c.object {
+					out.unresolved[n-1].end++
+				} else {
+					out.unresolved = append(out.unresolved, omission{i, i + 1, len(out.text) - 1})
+				}
 			}
 			continue
 		}

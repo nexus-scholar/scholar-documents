@@ -170,7 +170,8 @@ func (d *Document) search(ctx context.Context, query string, from, to int) (Sear
 				pageErr = err
 				break
 			}
-			out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, HistoricalOrdinal: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility, CharacterIndices: chosen, ContextBefore: string(text[max(0, i-16):i]), ContextAfter: string(text[i+len(q) : min(len(text), i+len(q)+16)])})
+			before, after := data.selectionContext(i, i+len(q))
+			out = append(out, Locator{Digest: d.digest, Page: page, Region: r, Text: query, HistoricalOrdinal: occ, CropBox: crop, Rotation: rotation, EngineDigest: engineDigest, FilterRevision: filterRevision, Visibility: visibility, CharacterIndices: chosen, ContextBefore: before, ContextAfter: after})
 		}
 		native.closePage(p)
 		if pageErr != nil {
@@ -179,6 +180,12 @@ func (d *Document) search(ctx context.Context, query string, from, to int) (Sear
 			continue
 		}
 		result.Pages = append(result.Pages, PageText{Page: page, Info: info, Raw: data.raw, Visible: string(text)})
+		if issues := data.issues(page, d.digest); len(issues) > 0 {
+			result.Issues = append(result.Issues, issues...)
+			warning := fmt.Sprintf("Page %d: %s.", page, clipOmission)
+			result.Warnings = append(result.Warnings, warning)
+			pageWarnings[page] = append(pageWarnings[page], warning)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return SearchResult{}, err
@@ -213,21 +220,21 @@ func (d *Document) search(ctx context.Context, query string, from, to int) (Sear
 		out[i].HistoricalOrdinal = occ
 	}
 	result.Matches = out
-	result.Complete = len(result.Failures) == 0
+	result.Complete = len(result.Failures) == 0 && len(result.Issues) == 0
 	result.Run.Coverage = "complete"
 	if !result.Complete {
 		result.Run.Coverage = "partial"
 		if len(result.Pages) == 0 {
 			result.Run.Coverage = "failed"
 		}
-		result.Warnings = append(result.Warnings, "Search run did not cover every requested page.")
+		result.Warnings = append(result.Warnings, incompleteWarning)
 	}
 	result.Run.Warnings = append([]string(nil), result.Warnings...)
 	for i := range result.Matches {
 		warnings := []string{visibilityWarning}
 		warnings = append(warnings, pageWarnings[result.Matches[i].Page]...)
 		if !result.Complete {
-			warnings = append(warnings, "Search run did not cover every requested page.")
+			warnings = append(warnings, incompleteWarning)
 		}
 		r := result.Run
 		result.Matches[i].Provenance = LocatorProvenance{RequestedFirst: r.RequestedFirst, RequestedLast: r.RequestedLast, DocumentPages: r.DocumentPages, RunID: r.ID, Coverage: r.Coverage, Engine: r.Engine, EngineVersion: r.EngineVersion, Model: r.Model, ModelVersion: r.ModelVersion, EngineDigest: r.EngineDigest, Profile: r.Profile, FilterRevision: r.FilterRevision, TextLayer: r.TextLayer, TextTransform: r.TextTransform, GeometryTransform: r.GeometryTransform, Visibility: result.Matches[i].Visibility, Authenticity: "unverified", Warnings: warnings}
@@ -238,6 +245,10 @@ func (d *Document) search(ctx context.Context, query string, from, to int) (Sear
 	if !result.Complete {
 		if len(result.Pages) == 0 {
 			return result, fmt.Errorf("%w: %d page(s) failed; page %d: %s", ErrAllPagesFailed, len(result.Failures), result.Failures[0].Page, result.Failures[0].Reason)
+		}
+		if len(result.Issues) > 0 {
+			first := result.Issues[0]
+			return result, fmt.Errorf("%w: %d page(s) failed, %d unresolved range(s); page %d: %s", ErrPartial, len(result.Failures), len(result.Issues), first.Page, first.Reason)
 		}
 		return result, fmt.Errorf("%w: %d page(s) failed; page %d: %s", ErrPartial, len(result.Failures), result.Failures[0].Page, result.Failures[0].Reason)
 	}

@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"sort"
+	"strings"
 )
 
 func validateProvenance(loc Locator) error {
@@ -20,6 +22,9 @@ func validateProvenance(loc Locator) error {
 	}
 	if p.RequestedFirst < 1 || p.RequestedFirst > loc.Page || p.RequestedLast < loc.Page || p.RequestedLast > p.DocumentPages {
 		return errors.New("invalid extraction page range")
+	}
+	if p.Coverage == "complete" && slices.Contains(p.Warnings, incompleteWarning) {
+		return errors.New("inconsistent locator coverage")
 	}
 	if (p.Coverage != "complete" && p.Coverage != "partial") || p.Engine != "PDFium" || p.EngineVersion != knownEngineVersion(loc.EngineDigest) || p.Model != "none" || p.ModelVersion != "" || p.EngineDigest != loc.EngineDigest || p.Profile != extractionProfile || p.FilterRevision != loc.FilterRevision || p.TextLayer != "filtered" || p.TextTransform != "exact Unicode; no normalization" || p.GeometryTransform != "PDFium page units; bottom-left origin; effective bounds and rotation recorded" || p.Visibility != loc.Visibility || p.Authenticity != "unverified" || len(p.Warnings) == 0 || p.Warnings[0] != visibilityWarning {
 		return errors.New("inconsistent locator provenance")
@@ -58,6 +63,10 @@ func (d *Document) validateLocator(loc Locator) error {
 		return err
 	}
 	first := loc.CharacterIndices[0]
+	span := sort.Search(len(data.unresolved), func(i int) bool { return data.unresolved[i].end > first })
+	if span < len(data.unresolved) && data.unresolved[span].start <= loc.CharacterIndices[len(loc.CharacterIndices)-1] {
+		return errors.New("saved character range intersects unresolved clip omission")
+	}
 	pos := sort.SearchInts(data.indexes, first)
 	if pos >= len(data.indexes) || len(loc.CharacterIndices) > len(data.indexes)-pos {
 		return errors.New("saved character range unavailable")
@@ -68,7 +77,21 @@ func (d *Document) validateLocator(loc Locator) error {
 		}
 	}
 	end := pos + len(loc.CharacterIndices)
-	if string(data.text[pos:end]) != loc.Text || string(data.text[max(0, pos-16):pos]) != loc.ContextBefore || string(data.text[end:min(len(data.text), end+16)]) != loc.ContextAfter {
+	if strings.ContainsRune(loc.Text, hiddenBoundary) || string(data.text[pos:end]) != loc.Text {
+		return errors.New("saved text changed or includes omitted content")
+	}
+	before, after := data.selectionContext(pos, end)
+	// A legacy v6 locator can still describe an independent passage. Never
+	// silently shorten its saved context to fit beside a newly reported issue.
+	clippedBefore := len([]rune(before)) < min(16, pos)
+	clippedAfter := len([]rune(after)) < min(16, len(data.text)-end)
+	if (clippedBefore && len([]rune(loc.ContextBefore)) > len([]rune(before))) || (clippedAfter && len([]rune(loc.ContextAfter)) > len([]rune(after))) {
+		return errors.New("saved context intersects unresolved clip omission")
+	}
+	if (clippedBefore || clippedAfter) && loc.Provenance.Coverage != "partial" {
+		return errors.New("context bounded by unresolved clip omission requires partial coverage")
+	}
+	if before != loc.ContextBefore || after != loc.ContextAfter {
 		return errors.New("saved text or context changed")
 	}
 	r, visibility, err := selectionGeometry(data, loc.CharacterIndices)

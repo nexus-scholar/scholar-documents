@@ -50,7 +50,8 @@ type LocatorProvenance struct {
 	Warnings                                                             []string
 }
 
-// SearchResult reports pages with no extracted text. An empty text layer does
+// SearchResult retains usable pages and matches on ErrPartial. Check both
+// Failures and Issues before interpreting an empty result. NoTextPages does
 // not distinguish a blank page from an image-only page.
 type SearchResult struct {
 	Matches     []Locator
@@ -58,6 +59,7 @@ type SearchResult struct {
 	Warnings    []string
 	Pages       []PageText
 	Failures    []PageFailure
+	Issues      []PageIssue
 	Complete    bool
 	Run         RunSummary
 }
@@ -68,7 +70,18 @@ type PageFailure struct {
 	Reason string
 }
 
-// ErrPartial reports that at least one requested page could not be processed.
+// PageIssue identifies potentially visible text omitted on a processed page.
+// Page is one-based. [Start, End) uses zero-based PDFium character indices
+// in that page's raw layer, never byte offsets or filtered text positions.
+type PageIssue struct {
+	Digest, EngineDigest [32]byte
+	FilterRevision       string
+	Page, Start, End     int
+	Reason               string
+}
+
+// ErrPartial means at least one page was processed but coverage is incomplete.
+// A single processed page with an unresolved omission also returns ErrPartial.
 var ErrPartial = errors.New("partial page coverage")
 
 // ErrAllPagesFailed reports that none of the requested pages could be processed.
@@ -166,3 +179,4 @@ const hiddenBoundary = '\uFFFC'
 const maxDocumentBytes = 256 << 20
 const extractionProfile = "pdfium-visible-text-v1"
 const visibilityWarning = "Visibility uses two raster scales; overlapping, invisible and OCR layers require source review."
+const incompleteWarning = "Search coverage is incomplete. Missing matches do not establish absence."
