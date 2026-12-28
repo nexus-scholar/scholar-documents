@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestCropPartialTextDoesNotExposeFullyOutsideSuffix(t *testing.T) {
+func TestCropPartialTextRetainsUnresolvedSuffix(t *testing.T) {
 	if os.Getenv("SCHOLAR_PDFIUM_DLL") == "" {
 		t.Skip("native PDFium DLL unavailable")
 	}
@@ -29,8 +29,8 @@ func TestCropPartialTextDoesNotExposeFullyOutsideSuffix(t *testing.T) {
 	if !strings.Contains(result.Pages[2].Raw, "999") {
 		t.Fatal("fixture must retain outside text in raw PDFium layer")
 	}
-	if len(result.Matches) != 0 {
-		t.Fatalf("fully cropped suffix returned %d matches", len(result.Matches))
+	if len(result.Matches) != 1 || result.Matches[0].Visibility != "uncertain" {
+		t.Fatalf("unresolved suffix: matches=%d", len(result.Matches))
 	}
 	visible, err := doc.Search("-12.5 mg")
 	if err != nil || len(visible.Matches) != 1 {
@@ -40,8 +40,8 @@ func TestCropPartialTextDoesNotExposeFullyOutsideSuffix(t *testing.T) {
 		t.Fatal("partially cropped text must remain uncertain")
 	}
 	across, err := doc.Search("-12.5 mg 999")
-	if err != nil || len(across.Matches) != 0 {
-		t.Fatalf("search crossed the omitted boundary: matches=%d err=%v", len(across.Matches), err)
+	if err != nil || len(across.Matches) != 1 || across.Matches[0].Visibility != "uncertain" {
+		t.Fatalf("unresolved full text: matches=%d err=%v", len(across.Matches), err)
 	}
 	if _, err := Reopen(path, visible.Matches[0]); err != nil {
 		t.Fatalf("visible control failed reopen: %v", err)

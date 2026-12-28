@@ -132,14 +132,12 @@ func hiddenObjects(ctx context.Context, p uintptr, candidates []uintptr) (map[ui
 }
 
 type inspectedPage struct {
-	chars           []character
-	objects         map[uintptr]bool
-	text            []rune
-	indexes         []int
-	previousText    []rune
-	previousIndexes []int
-	raw             string
-	omitted         int
+	chars   []character
+	objects map[uintptr]bool
+	text    []rune
+	indexes []int
+	raw     string
+	omitted int
 }
 
 // rectangularClip accepts only a single, closed axis-aligned rectangle. Any
@@ -197,10 +195,6 @@ func rectangularClip(obj uintptr) (Region, bool) {
 // inspectPage rechecks the current text layer and object visibility. It never
 // searches for a passage; callers can address its filtered characters by index.
 func inspectPage(ctx context.Context, p uintptr, crop Region) (inspectedPage, error) {
-	return inspectPageWithPreviousContext(ctx, p, crop, false)
-}
-
-func inspectPageWithPreviousContext(ctx context.Context, p uintptr, crop Region, previous bool) (inspectedPage, error) {
 	var out inspectedPage
 	if err := ctx.Err(); err != nil {
 		return out, err
@@ -227,7 +221,6 @@ func inspectPageWithPreviousContext(ctx context.Context, p uintptr, crop Region,
 		}
 	}
 	clips := map[uintptr]Region{}
-	fillObjects := map[uintptr]bool{}
 	for i := 0; i < n; i++ {
 		if i%256 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -249,7 +242,6 @@ func inspectPageWithPreviousContext(ctx context.Context, p uintptr, crop Region,
 				// PDFium's character box does not include stroke width. Applying
 				// box-based clipping to stroked text can discard visible paint.
 				if topLevel[c.object] && mode == 0 {
-					fillObjects[c.object] = true
 					if rect, ok := rectangularClip(c.object); ok {
 						clips[c.object] = rect
 					}
@@ -277,35 +269,12 @@ func inspectPageWithPreviousContext(ctx context.Context, p uintptr, crop Region,
 	}
 	var raw strings.Builder
 	boundary := false
-	previousBoundary := false
 	for i, c := range out.chars {
 		raw.WriteRune(c.r)
 		outside := false
-		previousOutside := false
-		// A fill glyph wholly beyond the effective page crop cannot paint on
-		// the rendered page, even when another glyph in its object can. Use
-		// the same conservative margin as the rectangular clipping check.
-		if fillObjects[c.object] && c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom {
-			const margin = 0.5
-			outside = c.box.Right < crop.Left-margin || c.box.Left > crop.Right+margin || c.box.Top < crop.Bottom-margin || c.box.Bottom > crop.Top+margin
-		}
 		if clip, ok := clips[c.object]; ok && c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom {
 			const margin = 0.5
-			previousOutside = c.box.Right < clip.Left-margin || c.box.Left > clip.Right+margin || c.box.Top < clip.Bottom-margin || c.box.Bottom > clip.Top+margin
-			outside = outside || previousOutside
-		}
-		if previous {
-			if hidden[c.object] || previousOutside {
-				if !previousBoundary {
-					out.previousText = append(out.previousText, hiddenBoundary)
-					out.previousIndexes = append(out.previousIndexes, i)
-					previousBoundary = true
-				}
-			} else {
-				previousBoundary = false
-				out.previousText = append(out.previousText, c.r)
-				out.previousIndexes = append(out.previousIndexes, i)
-			}
+			outside = c.box.Right < clip.Left-margin || c.box.Left > clip.Right+margin || c.box.Top < clip.Bottom-margin || c.box.Bottom > clip.Top+margin
 		}
 		if hidden[c.object] || outside {
 			out.omitted++

@@ -9,11 +9,6 @@ import (
 	"sort"
 )
 
-// Older locators are rechecked using the current filter, not the old one.
-func supportedFilterRevision(revision string) bool {
-	return revision == filterRevision || revision == previousFilterRevision
-}
-
 func validateProvenance(loc Locator) error {
 	p := loc.Provenance
 	if p.RequestedFirst == 0 && p.RequestedLast == 0 && p.DocumentPages == 0 && p.RunID == "" && p.Coverage == "" && p.Engine == "" && p.EngineVersion == "" && p.Model == "" && p.ModelVersion == "" && p.EngineDigest == ([32]byte{}) && p.Profile == "" && p.FilterRevision == "" && p.TextLayer == "" && p.TextTransform == "" && p.GeometryTransform == "" && p.Visibility == "" && p.Authenticity == "" && len(p.Warnings) == 0 {
@@ -58,7 +53,7 @@ func (d *Document) validateLocator(loc Locator) error {
 	if crop != loc.CropBox || rotation != loc.Rotation {
 		return errors.New("locator page geometry changed")
 	}
-	data, err := inspectPageWithPreviousContext(context.Background(), p, crop, loc.FilterRevision == previousFilterRevision)
+	data, err := inspectPage(context.Background(), p, crop)
 	if err != nil {
 		return err
 	}
@@ -73,24 +68,7 @@ func (d *Document) validateLocator(loc Locator) error {
 		}
 	}
 	end := pos + len(loc.CharacterIndices)
-	if string(data.text[pos:end]) != loc.Text {
-		return errors.New("saved text or context changed")
-	}
-	contextText, contextIndexes, contextPos := data.text, data.indexes, pos
-	if loc.FilterRevision == previousFilterRevision {
-		contextText, contextIndexes = data.previousText, data.previousIndexes
-		contextPos = sort.SearchInts(contextIndexes, first)
-		if contextPos >= len(contextIndexes) || len(loc.CharacterIndices) > len(contextIndexes)-contextPos {
-			return errors.New("saved previous context unavailable")
-		}
-		for i, index := range loc.CharacterIndices {
-			if contextIndexes[contextPos+i] != index {
-				return errors.New("saved previous character range changed")
-			}
-		}
-	}
-	contextEnd := contextPos + len(loc.CharacterIndices)
-	if string(contextText[contextPos:contextEnd]) != loc.Text || string(contextText[max(0, contextPos-16):contextPos]) != loc.ContextBefore || string(contextText[contextEnd:min(len(contextText), contextEnd+16)]) != loc.ContextAfter {
+	if string(data.text[pos:end]) != loc.Text || string(data.text[max(0, pos-16):pos]) != loc.ContextBefore || string(data.text[end:min(len(data.text), end+16)]) != loc.ContextAfter {
 		return errors.New("saved text or context changed")
 	}
 	r, visibility, err := selectionGeometry(data, loc.CharacterIndices)
@@ -118,7 +96,7 @@ func Reopen(path string, loc Locator) (Locator, error) {
 	if d.digest != loc.Digest {
 		return Locator{}, errors.New("source changed")
 	}
-	if loc.EngineDigest != engineDigest || !supportedFilterRevision(loc.FilterRevision) {
+	if loc.EngineDigest != engineDigest || loc.FilterRevision != filterRevision {
 		return Locator{}, errors.New("locator engine or filter changed")
 	}
 	lock.Lock()
