@@ -9,6 +9,11 @@ import (
 	"sort"
 )
 
+// Older locators are rechecked using the current filter, not the old one.
+func supportedFilterRevision(revision string) bool {
+	return revision == filterRevision || revision == previousFilterRevision
+}
+
 func validateProvenance(loc Locator) error {
 	p := loc.Provenance
 	if p.RequestedFirst == 0 && p.RequestedLast == 0 && p.DocumentPages == 0 && p.RunID == "" && p.Coverage == "" && p.Engine == "" && p.EngineVersion == "" && p.Model == "" && p.ModelVersion == "" && p.EngineDigest == ([32]byte{}) && p.Profile == "" && p.FilterRevision == "" && p.TextLayer == "" && p.TextTransform == "" && p.GeometryTransform == "" && p.Visibility == "" && p.Authenticity == "" && len(p.Warnings) == 0 {
@@ -96,7 +101,7 @@ func Reopen(path string, loc Locator) (Locator, error) {
 	if d.digest != loc.Digest {
 		return Locator{}, errors.New("source changed")
 	}
-	if loc.EngineDigest != engineDigest || loc.FilterRevision != filterRevision {
+	if loc.EngineDigest != engineDigest || !supportedFilterRevision(loc.FilterRevision) {
 		return Locator{}, errors.New("locator engine or filter changed")
 	}
 	lock.Lock()

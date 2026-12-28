@@ -40,7 +40,7 @@ func (d *Document) RenderHighlightAtWidth(loc Locator, width int) (image.Image, 
 	if loc.Digest != d.digest {
 		return nil, errors.New("source changed")
 	}
-	if loc.EngineDigest != engineDigest || loc.FilterRevision != filterRevision {
+	if loc.EngineDigest != engineDigest || !supportedFilterRevision(loc.FilterRevision) {
 		return nil, errors.New("locator engine or filter changed")
 	}
 	if err := d.validateLocator(loc); err != nil {

@@ -221,6 +221,7 @@ func inspectPage(ctx context.Context, p uintptr, crop Region) (inspectedPage, er
 		}
 	}
 	clips := map[uintptr]Region{}
+	fillObjects := map[uintptr]bool{}
 	for i := 0; i < n; i++ {
 		if i%256 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -242,6 +243,7 @@ func inspectPage(ctx context.Context, p uintptr, crop Region) (inspectedPage, er
 				// PDFium's character box does not include stroke width. Applying
 				// box-based clipping to stroked text can discard visible paint.
 				if topLevel[c.object] && mode == 0 {
+					fillObjects[c.object] = true
 					if rect, ok := rectangularClip(c.object); ok {
 						clips[c.object] = rect
 					}
@@ -272,9 +274,16 @@ func inspectPage(ctx context.Context, p uintptr, crop Region) (inspectedPage, er
 	for i, c := range out.chars {
 		raw.WriteRune(c.r)
 		outside := false
+		// A fill glyph wholly beyond the effective page crop cannot paint on
+		// the rendered page, even when another glyph in its object can. Use
+		// the same conservative margin as the rectangular clipping check.
+		if fillObjects[c.object] && c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom {
+			const margin = 0.5
+			outside = c.box.Right < crop.Left-margin || c.box.Left > crop.Right+margin || c.box.Top < crop.Bottom-margin || c.box.Bottom > crop.Top+margin
+		}
 		if clip, ok := clips[c.object]; ok && c.r > 32 && c.box.Right > c.box.Left && c.box.Top > c.box.Bottom {
 			const margin = 0.5
-			outside = c.box.Right < clip.Left-margin || c.box.Left > clip.Right+margin || c.box.Top < clip.Bottom-margin || c.box.Bottom > clip.Top+margin
+			outside = outside || c.box.Right < clip.Left-margin || c.box.Left > clip.Right+margin || c.box.Top < clip.Bottom-margin || c.box.Bottom > clip.Top+margin
 		}
 		if hidden[c.object] || outside {
 			out.omitted++

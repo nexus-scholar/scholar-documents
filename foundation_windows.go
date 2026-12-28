@@ -161,7 +161,8 @@ var native struct {
 	renderBitmap    func(uintptr, uintptr, int32, int32, int32, int32, int32, int32)
 }
 
-const filterRevision = "selective-render-difference-rect-clip-v6"
+const filterRevision = "selective-render-difference-rect-clip-v7"
+const previousFilterRevision = "selective-render-difference-rect-clip-v6"
 const hiddenBoundary = '\uFFFC'
 const maxDocumentBytes = 256 << 20
 const extractionProfile = "pdfium-visible-text-v1"
