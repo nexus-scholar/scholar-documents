@@ -23,3 +23,5 @@ A matching locator links text to a PDF. It cannot prove who selected the passage
 Use Go 1.27.5 and the Windows x64 PDFium build identified in the [example](cmd/doc-a1/README.md). Search is exact and case-sensitive. The library exposes raw and filtered text, physical page numbers, saved locations and page-level errors.
 
 See the [release notes](https://github.com/nexus-scholar/scholar-documents/releases) for the evaluation scope and known limitations.
+
+Experimental [ruled table suggestions](ruled-tables.md) expose source-linked candidate cells for limited simple grids. Review all values and associations on the original page.
