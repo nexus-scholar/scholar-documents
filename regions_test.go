@@ -71,10 +71,17 @@ func TestReviewRegions(t *testing.T) {
 }
 
 func sixRegionPages() []byte {
-	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] /Count 6 >>"}
-	for i := 1; i <= 6; i++ {
+	return numberedRegionPages(6)
+}
+
+func numberedRegionPages(n int) []byte {
+	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", ""}
+	kids := ""
+	for i := 1; i <= n; i++ {
+		kids += fmt.Sprintf("%d 0 R ", i+2)
 		objects = append(objects, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d 800] /Resources << >> >>", 600+i))
 	}
+	objects[1] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", kids, n)
 	return reviewPDF(objects)
 }
 

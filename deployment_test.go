@@ -77,6 +77,22 @@ func TestPortableResearchWorkflow(t *testing.T) {
 	invoke(1, "select", paper, phrase, "second.json")
 	absent("second.json")
 	write(filepath.Join(dir, "pdfium.dll"), read(os.Getenv("SCHOLAR_PDFIUM_DLL")))
+	write(filepath.Join(root, "ten.pdf"), numberedRegionPages(10))
+	for _, tc := range []struct {
+		input string
+		want  int
+	}{{"010", 10}, {"08", 8}} {
+		name := "report-" + tc.input
+		var report RegionReport
+		if err := json.Unmarshal(invoke(0, "regions", "-page", tc.input, "ten.pdf", name), &report); err != nil || len(report.Pages) != 1 || report.Pages[0].Page != tc.want {
+			t.Fatalf("page %s: got %d, want %d (%v)", tc.input, report.First, tc.want, err)
+		}
+	}
+	write(filepath.Join(root, "nine.pdf"), numberedRegionPages(9))
+	for _, args := range [][]string{{"-page", "010"}, {"-page", "1", "-runtime=", "-model="}, {"-page", "1", "-model="}} {
+		invoke(1, append(append([]string{"regions"}, args...), "nine.pdf", "invalid-review")...)
+		absent("invalid-review")
+	}
 	invoke(0, "select", paper, phrase, "second.json")
 	var group CollectionResult
 	if err := json.Unmarshal(invoke(0, "collection", "-save", "alias.json", "-file", "2", "-match", "2", phrase, paper, alias), &group); err != nil || !group.Complete || len(group.Documents) != 1 || len(group.Files) != 2 || len(group.Documents[0].Matches) != 2 {

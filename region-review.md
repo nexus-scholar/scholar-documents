@@ -37,6 +37,8 @@ if ($LASTEXITCODE) { throw 'Check both resources or retry manually' }
 
 Use `-page 1` in place of `-hit $hit` to inspect a specific physical page, including a scan. The hit route rechecks the passage against the PDF. It does not infer that a nearby object supports it.
 
+Page numbers are positive decimals. For example, `-page 010` selects page ten. Empty detector settings are errors. Omit both flags for manual review. The command rechecks the source after preparing the images and before publishing the folder.
+
 Open `page.png` for the untouched page and `hit.png` for the passage when supplied. Compare `proposals.png`, when enabled, with the original. Labels show a one-based index, proposed kind and model score. Overlapping labels can obscure content. Check `review.json` for every box and full precision. **The detector can label this example grid as a figure.** A confident score can accompany a wrong label or a box that leaves out the units.
 
 ## Save and return

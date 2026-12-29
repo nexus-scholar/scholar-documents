@@ -31,14 +31,31 @@ func regionsCommand(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("regions", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	hit := flags.String("hit", "", "saved native passage")
-	page := flags.Int("page", 0, "physical page")
+	var page int
+	flags.Func("page", "one-based decimal physical page", func(value string) error {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 {
+			return errors.New("expected a positive decimal page")
+		}
+		page = n
+		return nil
+	})
 	var opts documents.RegionOptions
 	flags.StringVar(&opts.Runtime, "runtime", "", "absolute ONNX Runtime DLL path")
 	flags.StringVar(&opts.Model, "model", "", "absolute PP-DocLayout-S path")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 2 || (*page == 0) == (*hit == "") {
+	var assisted bool
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "runtime" || f.Name == "model" {
+			assisted = true
+		}
+	})
+	if assisted && (opts.Runtime == "" || opts.Model == "") {
+		return errors.New("provide both -runtime and -model or omit both for manual review")
+	}
+	if flags.NArg() != 2 || (page == 0) == (*hit == "") {
 		return errors.New("usage: doc-a1 regions (-hit locator.json | -page N) [-runtime DLL -model ONNX] <pdf> <new-folder>")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -61,21 +78,25 @@ func regionsCommand(args []string, out io.Writer) error {
 		if highlight, err = doc.RenderHighlight(loc); err != nil {
 			return err
 		}
-		*page = loc.Page
+		page = loc.Page
 	}
-	report, err := doc.ReviewRegions(ctx, *page, *page, opts)
+	report, err := doc.ReviewRegions(ctx, page, page, opts)
 	if err != nil {
 		if len(report.Pages) == 1 {
-			return fmt.Errorf("%w: page %d %s (%s). For manual review omit -runtime and -model", err, *page, report.Pages[0].Status, report.Pages[0].Reason)
+			return fmt.Errorf("%w: page %d %s (%s). For manual review omit -runtime and -model", err, page, report.Pages[0].Status, report.Pages[0].Reason)
 		}
 		return err
 	}
 	row := report.Pages[0]
-	im, _, err := doc.RenderPageAtWidth(row.Page, row.Size.X)
+	im, frame, err := doc.RenderPageAtWidth(row.Page, row.Size.X)
 	if err != nil {
 		return err
 	}
-	if err = publishReview(ctx, flags.Arg(1), report, im, highlight); err != nil {
+	checkSource := func() error {
+		_, err := doc.Project(frame, *row.Canvas)
+		return err
+	}
+	if err = publishReview(ctx, flags.Arg(1), report, im, highlight, checkSource); err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(report)
@@ -83,7 +104,7 @@ func regionsCommand(args []string, out io.Writer) error {
 
 // Publish the whole review in one non-replacing directory move. Only the
 // private staging directory belongs to this invocation.
-func publishReview(ctx context.Context, dest string, report documents.RegionReport, im, highlight image.Image) error {
+func publishReview(ctx context.Context, dest string, report documents.RegionReport, im, highlight image.Image, checkSource func() error) error {
 	dest = filepath.Clean(dest)
 	tmp, err := os.MkdirTemp(filepath.Dir(dest), ".region-review-*")
 	if err != nil {
@@ -123,6 +144,9 @@ func publishReview(ctx context.Context, dest string, report documents.RegionRepo
 	}
 	to, err := windows.UTF16PtrFromString(dest)
 	if err != nil {
+		return err
+	}
+	if err = checkSource(); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
