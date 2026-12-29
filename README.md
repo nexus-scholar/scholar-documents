@@ -1,10 +1,16 @@
 # Scholar Documents
 
-Scholar Documents helps researchers return to the page behind a quotation. Search local scientific PDFs, save the exact passage and reopen the highlighted region to check the source.
+Scholar Documents helps researchers return to the page behind a reported result. Search local scientific PDFs, save a passage or mark a table or figure, then reopen the highlight to check the source.
 
 **Windows x64** · Go library and command-line example
 
 The offline workflow requires a separately supplied PDFium DLL. Read the [Go integration guide](integration.md) for the supported operations, experimental features and recovery rules. No installer or runtime binaries are bundled.
+
+## Check a table or figure
+
+[Try local region review (beta)](region-review.md). Start from a collection search hit, compare the passage and labelled suggestions with the original page, then correct the rectangle to include the caption, units and footnotes. Reopen it at a different zoom.
+
+The optional ONNX detector runs locally on CPU with separately supplied weights and runtime. It can miss objects, split figures or confuse a table with a figure. You can mark the page and reopen a selection without the detector. Keep your interpretation and notes separately.
 
 ## Try the evidence workflow
 

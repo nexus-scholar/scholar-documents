@@ -90,8 +90,18 @@ func (d *Document) MarkPixels(f *PageFrame, pixels image.Rectangle) (VisualLocat
 		return VisualLocator{}, err
 	}
 	defer native.closePage(p)
+	r, err := f.pixelRegion(p, pixels)
+	if err != nil {
+		return VisualLocator{}, err
+	}
+	return d.markRegion(p, f.info.Page, r)
+}
+
+// Caller holds lock with the corresponding native page open. Batch
+// proposals use the same exact pixel round trip as manual selections.
+func (f *PageFrame) pixelRegion(p uintptr, pixels image.Rectangle) (Region, error) {
 	if pixels.Empty() || !pixels.In(image.Rectangle{Max: f.size}) {
-		return VisualLocator{}, errors.New("invalid pixel selection")
+		return Region{}, errors.New("invalid pixel selection")
 	}
 	point := func(pt image.Point) (float64, float64, bool) {
 		var x, y float64
@@ -101,23 +111,23 @@ func (d *Document) MarkPixels(f *PageFrame, pixels image.Rectangle) (VisualLocat
 	x, y, ok := point(pixels.Min)
 	u, v, ok2 := point(pixels.Max)
 	if !ok || !ok2 {
-		return VisualLocator{}, errors.New("inverse page transform failed")
+		return Region{}, errors.New("inverse page transform failed")
 	}
 	// Floating-point inversion can land just beyond a crop edge. Intersect
 	// only in-bounds selections and require an exact pixel round trip.
 	b := f.info.Bounds
 	r := Region{Left: max(b.Left, min(x, u)), Bottom: max(b.Bottom, min(y, v)), Right: min(b.Right, max(x, u)), Top: min(b.Top, max(y, v))}
 	if !validVisualRegion(r, b) {
-		return VisualLocator{}, errors.New("invalid mapped region")
+		return Region{}, errors.New("invalid mapped region")
 	}
 	projected, err := projectBox(p, f.size, r)
 	if err != nil {
-		return VisualLocator{}, err
+		return Region{}, err
 	}
 	if projected != pixels {
-		return VisualLocator{}, errors.New("selection cannot be represented at this resolution")
+		return Region{}, errors.New("selection cannot be represented at this resolution")
 	}
-	return d.markRegion(p, f.info.Page, r)
+	return r, nil
 }
 
 // Project checks a saved visual locator against a current frame and returns

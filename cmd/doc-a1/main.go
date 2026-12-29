@@ -72,6 +72,12 @@ func readLocator(path string) ([]byte, error) {
 }
 
 func run(args []string) error {
+	if len(args) > 1 && args[1] == "regions" {
+		return regionsCommand(args[2:], os.Stdout)
+	}
+	if len(args) > 1 && args[1] == "save-region" {
+		return saveRegion(args[2:])
+	}
 	if len(args) > 1 && args[1] == "evidence" {
 		return evidenceCommand(args[2:], os.Stdout)
 	}
@@ -124,7 +130,7 @@ func run(args []string) error {
 		return writeNew(args[8], b)
 	}
 	if len(args) != 5 {
-		return errors.New("usage: doc-a1 evidence [options] <pdf> <page> [literal] | reopen-ocr <pdf> <prediction.json> <new.png> [width] | rank [options] <keywords> <path> ... | citations <pdf> [mention|reference <index> <new-locator.json>] | collection [options] <literal> <path> ... | select <pdf> <literal phrase> <locator.json> | reopen <pdf> <locator.json> <highlight.png> | mark <pdf> <page> <left> <bottom> <right> <top> <region.json> | reopen-region <pdf> <region.json> <highlight.png> [width]")
+		return errors.New("usage: doc-a1 regions [options] <pdf> <new-folder> | save-region <pdf> <review.json> <index|x0,y0,x1,y1> <new.json> | evidence [options] <pdf> <page> [literal] | reopen-ocr <pdf> <prediction.json> <new.png> [width] | rank [options] <keywords> <path> ... | citations <pdf> [mention|reference <index> <new-locator.json>] | collection [options] <literal> <path> ... | select <pdf> <literal phrase> <locator.json> | reopen <pdf> <locator.json> <highlight.png> | mark <pdf> <page> <left> <bottom> <right> <top> <region.json> | reopen-region <pdf> <region.json> <highlight.png> [width]")
 	}
 	switch args[1] {
 	case "reopen-region":

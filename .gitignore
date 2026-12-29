@@ -6,4 +6,7 @@
 *.sqlite*
 *.db
 *.pdf
+*.dll
+*.exe
+*.onnx
 /data/
