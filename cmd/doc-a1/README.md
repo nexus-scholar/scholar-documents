@@ -56,6 +56,8 @@ Inspect physical page 3. Use new output names on a filesystem that supports hard
 
 For multiple files and folders, see [collection search](../../collection.md) for selection, retry, cancellation and JSON output.
 
+For a collection hit or an image-only page, [inspect local region proposals](../../region-review.md) with `regions`, correct a rectangle with `save-region` and return with `reopen-region`. The guide includes a synthetic paper, portable setup and manual operation without ONNX.
+
 To rank passages across local papers and reopen a matched word, try the [keyword ranking example](../../ranking.md).
 
 For native multilingual text and optional local OCR on a single page, see the [evidence walkthrough](../../evidence.md).
